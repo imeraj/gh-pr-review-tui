@@ -19,6 +19,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type viewKind int
@@ -843,6 +844,13 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	s := k.String()
 
 	if s == "ctrl+c" {
+		// In the Diff tab ctrl+c is the quick comment shortcut. Everywhere
+		// else it keeps its usual force-quit behavior.
+		if m.view == viewPR && m.tab == tabDiff &&
+			!m.commentView.open && !m.help && m.confirm.kind == confirmNone &&
+			m.form.kind == formNone && !m.filtering && !m.diffFiltering {
+			return m.commentOnDiffLine()
+		}
 		return m, tea.Quit
 	}
 
@@ -1523,8 +1531,6 @@ func (m model) handleDiffKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.detailViewport.PageDown()
 	case "ctrl+b":
 		m.detailViewport.PageUp()
-	case "enter", "c":
-		return m.commentOnDiffLine()
 	case "w":
 		pr := m.prNumber()
 		if pr == 0 {
@@ -3113,6 +3119,22 @@ func padDisplayWidth(s string, width int) string {
 	return s
 }
 
+// fixedWidthLine renders a bordered, horizontally padded style as exactly one
+// content row plus its border row. Lip gloss's Width wraps long text into extra
+// rows, which makes the whole frame taller than the terminal on narrow windows.
+// ANSI-aware truncation keeps the row count stable in every terminal.
+func fixedWidthLine(style lipgloss.Style, s string, width int) string {
+	if width < 2 {
+		width = 2
+	}
+	inner := width - 2
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = padDisplayWidth(ansi.Truncate(line, inner, "…"), inner)
+	}
+	return style.Render(strings.Join(lines, "\n"))
+}
+
 // wrapPlainText wraps plain diff text by terminal columns. It breaks long
 // words rather than clipping them, and always returns at least one segment.
 func wrapPlainText(s string, width int) []string {
@@ -3325,6 +3347,11 @@ func (m *model) overviewContentWithRegions() (string, []mediaRegion) {
 		b.WriteString(indentLines(wrapText(display, width), "  ", width))
 		regions = append(regions, m.writeMediaPreviews(&b, s, width)...)
 	}
+	writeMarkdown := func(s string) {
+		display := m.hideMediaURLs(strings.TrimSpace(s))
+		b.WriteString(renderMarkdown(display, width))
+		regions = append(regions, m.writeMediaPreviews(&b, s, width)...)
+	}
 
 	title := fmt.Sprintf("#%d  %s", pr.Number, pr.Title)
 	if pr.IsDraft {
@@ -3367,7 +3394,7 @@ func (m *model) overviewContentWithRegions() (string, []mediaRegion) {
 	if body == "" {
 		b.WriteString(hintStyle.Render("  No description provided."))
 	} else {
-		writeWrapped(body)
+		writeMarkdown(body)
 	}
 
 	section("Reviews")
@@ -3664,7 +3691,9 @@ func (m model) renderBase() string {
 	}
 
 	footer := m.renderFooter()
-	return headerStyle.Width(max(0, m.width-2)).Render(header.String()) + "\n" + body + "\n" + footerStyle.Width(max(0, m.width-2)).Render(footer)
+	frameWidth := max(2, m.width-2)
+	return fixedWidthLine(headerStyle, header.String(), frameWidth) + "\n" + body + "\n" +
+		fixedWidthLine(footerStyle, footer, frameWidth)
 }
 
 func (m model) renderTabs() string {
@@ -3700,7 +3729,7 @@ func (m model) renderFooter() string {
 	} else if m.tab == tabOverview {
 		keys = "1 overview • 2 diff • ctrl+r sync • w browser • q " + m.quitHint()
 	} else {
-		keys = "↑/↓ select • drag/shift-click range • enter/c comment • click " + commentGlyph + " view • / filter file • s split/unified • ctrl+r sync • w browser • q " + m.quitHint()
+		keys = "↑/↓ select • drag/shift-click range • ctrl+c comment • click " + commentGlyph + " view • / filter file • s split/unified • ctrl+r sync • w browser • q " + m.quitHint()
 		if q := strings.TrimSpace(m.diffFilter.Value()); q != "" {
 			keys += " • file: " + q
 		}
@@ -3953,6 +3982,7 @@ func (m model) helpLines() []string {
 	b.WriteString(titleStyle.Render("Keyboard reference") + "\n\n")
 	section("Global")
 	line("q", "quit (PR detail: choose review event, then "+m.quitHint()+")")
+	line("ctrl+c", "force quit (Diff tab: inline comment)")
 	line("?", "help")
 	line("r", "refresh")
 	line("ctrl+r", "sync comments")
@@ -3974,11 +4004,11 @@ func (m model) helpLines() []string {
 	line("tab", "next tab")
 
 	section("Overview")
-	b.WriteString("  " + hintStyle.Render("PR title, author, branch, state, and description from GitHub") + "\n")
+	b.WriteString("  " + hintStyle.Render("PR details and description (Markdown) from GitHub") + "\n")
 
 	section("Diff")
 	line("↑/↓", "next / previous commentable line")
-	line("enter / c", "inline comment on selected line(s)")
+	line("ctrl+c", "inline comment on selected line(s)")
 	line("s", "toggle unified / split view")
 	line("g / G", "first / last line")
 	line("ctrl+f / b", "page down / up")

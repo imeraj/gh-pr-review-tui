@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 const fakeGH = `#!/bin/sh
@@ -736,6 +737,42 @@ func TestCtrlCQuitsFromDetailAndList(t *testing.T) {
 	}
 }
 
+func TestCtrlCCommentsInDiffTab(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 42)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.view = viewPR
+	m.tab = tabDiff
+	m.diffMode = diffSplit
+	m.pendingReviewID = "PRR_1"
+	m.diffText = "diff --git a/main.go b/main.go\n@@ -1 +1 @@\n-old\n+new\n"
+	m.parseDiff()
+	m.rebuild()
+	m.moveSplitCursor(1)
+	m.diffSide = 1
+
+	for _, key := range []tea.KeyMsg{
+		{Type: tea.KeyEnter},
+		{Type: tea.KeyRunes, Runes: []rune("c")},
+	} {
+		next, _ := step(m, key)
+		if next.form.kind != formNone {
+			t.Fatalf("key %q opened form %v, want no comment form", key.String(), next.form.kind)
+		}
+	}
+
+	next, _ := step(m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	if next.form.kind != formAddComment {
+		t.Fatalf("ctrl+c opened form %v, want comment form", next.form.kind)
+	}
+	if got := next.form.fields[1].value(); got != "main.go" {
+		t.Fatalf("prefilled path = %q, want main.go", got)
+	}
+	if got := next.form.fields[2].value(); got != "1" {
+		t.Fatalf("prefilled line = %q, want 1", got)
+	}
+}
+
 func TestArrowKeysMovePRSelection(t *testing.T) {
 	r, _ := fakeRunner(t)
 	m := newModel(r, 0)
@@ -1280,6 +1317,92 @@ func TestPostedInlineCommentAppearsInBubble(t *testing.T) {
 	view := m.renderCommentView()
 	if !m.commentView.open || !strings.Contains(view, "posted-only body") || !strings.Contains(view, "@alice") {
 		t.Fatalf("posted comment not shown: open=%v view=%q status=%q", m.commentView.open, view, m.status)
+	}
+}
+
+func TestOverviewRendersMarkdownDescription(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 120, Height: 30})
+	m.view = viewPR
+	m.tab = tabOverview
+	m.selectedPR = &PR{
+		Number: 42,
+		Title:  "Fix parser",
+		Body: "## Summary\n\n" +
+			"| Before | After |\n| --- | --- |\n| old | new |\n\n" +
+			"- first\n- second\n",
+	}
+	m.rebuild()
+
+	plain := ansiEscapeRE.ReplaceAllString(m.overviewContent(), "")
+	for _, want := range []string{"Summary", "Before", "After", "old", "new", "• first", "• second", "│"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("rendered description missing %q:\n%s", want, plain)
+		}
+	}
+	if strings.Contains(plain, "| --- |") {
+		t.Fatalf("markdown table syntax was not rendered:\n%s", plain)
+	}
+}
+
+func TestOverviewKeepsMediaActionAndLinkTitle(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 120, Height: 30})
+	m.view = viewPR
+	m.tab = tabOverview
+	mediaURL := "https://example.com/cat.jpg"
+	linkURL := "https://www.google.com/search?q=cat"
+	m.selectedPR = &PR{
+		Number: 42,
+		Title:  "Cat",
+		Body:   `[![cat](` + mediaURL + ` "View Image")](` + linkURL + ` "cat")`,
+	}
+	m.media = []mediaItem{{URL: mediaURL, Kind: "image"}}
+
+	plain := ansiEscapeRE.ReplaceAllString(m.overviewContent(), "")
+	if !strings.Contains(plain, "View Image") {
+		t.Fatalf("image link title was dropped:\n%s", plain)
+	}
+	if got := strings.Count(plain, linkURL); got != 1 {
+		t.Fatalf("link URL appears %d times, want once:\n%s", got, plain)
+	}
+	if !strings.Contains(plain, mediaActionLabel("image")) {
+		t.Fatalf("media action was dropped:\n%s", plain)
+	}
+	if strings.Contains(plain, mediaURL) {
+		t.Fatalf("raw media URL still shown:\n%s", plain)
+	}
+}
+
+func TestMarkdownSelfLabeledLinkAppearsOnce(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 120, Height: 30})
+	m.view = viewPR
+	m.tab = tabOverview
+	m.selectedPR = &PR{Number: 42, Title: "Link", Body: "[www.google.com](https://www.google.com)"}
+
+	plain := ansiEscapeRE.ReplaceAllString(m.overviewContent(), "")
+	if got := strings.Count(plain, "https://www.google.com"); got != 1 {
+		t.Fatalf("self-labelled URL appears %d times, want once:\n%s", got, plain)
+	}
+}
+
+func TestFixedWidthLineTruncatesEveryContentLine(t *testing.T) {
+	out := fixedWidthLine(footerStyle, "short\n"+strings.Repeat("x", 80), 24)
+	lines := strings.Split(out, "\n")
+	if len(lines) != 3 {
+		t.Fatalf("rendered %d lines, want 2 content rows plus border:\n%s", len(lines), out)
+	}
+	for i, line := range lines {
+		if w := lipgloss.Width(line); w != 24 {
+			t.Fatalf("line %d width = %d, want 24: %q", i, w, line)
+		}
+	}
+	if !strings.Contains(out, "…") {
+		t.Fatalf("long line was not truncated: %q", out)
 	}
 }
 

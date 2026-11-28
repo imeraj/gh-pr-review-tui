@@ -39,8 +39,8 @@ const (
 
 var (
 	markdownImageRE     = regexp.MustCompile(`!\[[^\]]*\]\(([^\s)]+)`)
-	markdownImageHideRE = regexp.MustCompile(`!\[([^\]]*)\]\(([^\s)]+)\)`)
-	markdownLinkHideRE  = regexp.MustCompile(`\[([^\]]+)\]\(([^\s)]+)\)`)
+	markdownImageHideRE = regexp.MustCompile(`!\[([^\]]*)\]\(([^\s)]+)(?:\s+(["'][^)]*["']))?\)`)
+	markdownLinkHideRE  = regexp.MustCompile(`\[([^\]]+)\]\(([^\s)]+)(?:\s+(["'][^)]*["']))?\)`)
 	htmlImageRE         = regexp.MustCompile(`(?i)<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>`)
 	bareMediaRE         = regexp.MustCompile(`(?i)https?://[^\s<>"')]+?\.(?:png|jpe?g|gif|webp|avif|bmp|svg|mp4|webm|mov|m4v)(?:\?[^\s<>"')]*)?`)
 	attachmentRE        = regexp.MustCompile(`https?://(?:private-user-images\.githubusercontent\.com|github\.com/user-attachments/assets)/[^\s<>"')]+`)
@@ -117,6 +117,20 @@ func cleanMediaURL(raw string) string {
 	return u
 }
 
+// mediaDisplayText keeps an image/link label and its optional title while
+// dropping the media URL that the inline action card now represents.
+func mediaDisplayText(label, title string) string {
+	label = strings.TrimSpace(label)
+	title = strings.Trim(strings.TrimSpace(title), "'\"")
+	if label == "" {
+		return title
+	}
+	if title == "" || title == label {
+		return label
+	}
+	return label + " " + title
+}
+
 // hideMediaURLs removes media URLs from displayed text. The media card below
 // the text owns interaction, so the raw link is no longer shown twice.
 func (m model) hideMediaURLs(s string) string {
@@ -144,14 +158,14 @@ func (m model) hideMediaURLs(s string) string {
 		}
 		alt := strings.TrimSpace(parts[1])
 		if alt == "" || alt == cleanMediaURL(parts[2]) {
-			return ""
+			alt = ""
 		}
-		return alt
+		return mediaDisplayText(alt, parts[3])
 	})
 	out = markdownLinkHideRE.ReplaceAllStringFunc(out, func(match string) string {
 		parts := markdownLinkHideRE.FindStringSubmatch(match)
 		if isKnown(parts[2]) {
-			return parts[1]
+			return mediaDisplayText(parts[1], parts[3])
 		}
 		return match
 	})

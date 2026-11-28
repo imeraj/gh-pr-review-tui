@@ -40,9 +40,13 @@ PRs, `o` for open PRs, `m` for my reviews, `y` for my open PRs (created by me), 
 | Key | Action |
 | --- | --- |
 | `q` | quit; in PR detail, first choose a review event to submit |
+| `ctrl+c` | force quit; in the Diff tab, comment on the selected line |
 | `?` | help |
 | `r` | refresh |
 | `R` | change repository (`enter` to apply, `esc` to cancel) |
+
+The header and footer are truncated to the terminal width instead of wrapping,
+so resizing a window never adds extra rows or shifts the diff.
 
 ### Help
 
@@ -86,6 +90,8 @@ immediately with a loading indicator while GitHub data is fetched concurrently;
 `ctrl+r` repeats that refresh on demand. It shows the full GitHub-side picture:
 
 - title, description, author, branch, URL, state, draft flag
+- PR descriptions are rendered as Markdown, including headings, lists, code
+  blocks, links and tables
 - diff size, changed files, commits, head commit, mergeability, review decision
 - completed review states and handles; `PENDING` is excluded from the top-bar summary
 - labels, assignees, and requested reviewers
@@ -131,12 +137,15 @@ Press `2` to enter the Diff tab in **split mode**.
 | Key | Action |
 | --- | --- |
 | `↑`/`↓` | next / previous commentable line |
-| `enter`, `c` | inline comment on the selected line(s) |
+| `ctrl+c` | inline comment on the selected line(s) |
 | `s` | toggle **unified / split** view |
 | `g` / `G` | first / last line |
 | `ctrl+f` / `ctrl+b` | page down / up |
 | `/` | filter diff by file name or path |
 | `w` | open the PR in your browser |
+
+`ctrl+c` is the only inline-comment shortcut in the Diff tab; it force-quits
+elsewhere. Use `q` to submit a review and quit or return to the PR list.
 
 Press `/` to type a file name; the diff updates as you type and shows every
 file whose name matches, including copies in different directories. Directory
@@ -163,7 +172,7 @@ the same window; click outside the overlay, or press `esc`/`enter`, to close.
 Click `[ Reply ]` or press `r` to reply. Handles are shown for every author, and
 thread/review/comment IDs are never displayed.
 
-Pressing `enter`/`c` reuses an existing pending review when one exists;
+Pressing `ctrl+c` reuses an existing pending review when one exists;
 otherwise it starts one automatically and opens a small form with file, line,
 and side prefilled. Write the body and press `ctrl+s` (or `enter` from the last
 field) to attach it. The status bar confirms with `🗨︎ Comment added`.
