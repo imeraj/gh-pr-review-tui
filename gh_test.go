@@ -645,6 +645,91 @@ func TestReviewSubmitReturnsToPRListWithoutPRArgument(t *testing.T) {
 	}
 }
 
+func TestOpeningPRFromListShowsLoadingPlaceholder(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	m, _ = step(m, prsMsg{prs: []PR{{Number: 42, Title: "Fix parser", Author: PRAuthor{Login: "alice"}}}})
+
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.view != viewPR || m.selectedPR == nil || m.selectedPR.Number != 42 {
+		t.Fatalf("PR not opened: view=%v selected=%+v", m.view, m.selectedPR)
+	}
+	view := m.renderBase()
+	if strings.Contains(view, "No pull request selected.") {
+		t.Fatalf("stale empty selection rendered after opening PR: %q", view)
+	}
+	if !strings.Contains(view, "#42  Fix parser") {
+		t.Fatalf("selected PR skeleton missing after opening PR: %q", view)
+	}
+
+	direct := newModel(r, 42)
+	direct, _ = step(direct, tea.WindowSizeMsg{Width: 100, Height: 30})
+	directView := direct.renderBase()
+	if !strings.Contains(directView, "Loading PR #42…") {
+		t.Fatalf("loading placeholder missing on direct PR launch: %q", directView)
+	}
+}
+
+func TestNoCommentSubmitIsIgnoredAndReturnsToPRList(t *testing.T) {
+	r, log := fakeRunner(t)
+	script := filepath.Join(t.TempDir(), "gh-no-comment")
+	body := `#!/bin/sh
+printf '%s\n' "$*" >> "$GH_LOG"
+case "$*" in
+  "pr-review review --submit"*) echo "gh: could not comment for pull request review" >&2; exit 1 ;;
+  "pr list --json"*) printf '%s\n' '[{"number":42,"title":"Fix parser","author":{"login":"alice"}}]' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.Bin = script
+
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.view = viewPR
+	m.selectedPR = &PR{Number: 42, Title: "Fix parser"}
+	m.pendingReviewID = "PRR_1"
+
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	m, cmd := step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	if cmd == nil {
+		t.Fatal("review event did not start a submit")
+	}
+	msg, ok := cmd().(doneMsg)
+	if !ok || msg.err == nil {
+		t.Fatalf("submit result = %+v, want no-comment error", msg)
+	}
+
+	m, nextCmd := step(m, msg)
+	if m.err != nil {
+		t.Fatalf("no-comment submit treated as failure: %v", m.err)
+	}
+	if m.status != "No comment to submit" {
+		t.Fatalf("status = %q", m.status)
+	}
+	if m.view != viewPRs || m.selectedPR != nil {
+		t.Fatalf("view after no-comment submit = %v selected=%+v, want PR list", m.view, m.selectedPR)
+	}
+	if nextCmd == nil {
+		t.Fatal("returning to PR list did not refresh it")
+	}
+	result := nextCmd()
+	if _, ok := result.(tea.QuitMsg); ok {
+		t.Fatal("no-comment submit quit the app")
+	}
+	prsMsg, ok := result.(prsMsg)
+	if !ok || prsMsg.err != nil {
+		t.Fatalf("PR list refresh result = %+v", result)
+	}
+	got := readLog(t, log)
+	if !strings.Contains(got, "--event COMMENT") {
+		t.Fatalf("COMMENT submit not attempted: %s", got)
+	}
+}
+
 func TestDiffHasNoSideKeys(t *testing.T) {
 	r, _ := fakeRunner(t)
 	m := newModel(r, 42)

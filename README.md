@@ -100,8 +100,9 @@ Flags:
 
 ### Overview tab
 
-Overview is the default tab when opening a PR. It shows the full GitHub-side
-picture, refreshed whenever the PR detail loads and on `ctrl+r`:
+Overview is the default tab when opening a PR. The selected PR is shown
+immediately with a loading indicator while GitHub data is fetched concurrently;
+`ctrl+r` repeats that refresh on demand. It shows the full GitHub-side picture:
 
 - title, description, author, branch, URL, state, draft flag
 - diff size, changed files, commits, head commit, mergeability, review decision
@@ -130,8 +131,9 @@ GitHub:
 
 If the app was launched without a PR argument, it returns to the PR list and
 refreshes it after submission. If it was launched directly into a PR (`-pr` or a
-PR URL), it quits after submission. `esc`/`q` cancels the prompt; `ctrl+c` exits
-without submitting.
+PR URL), it quits after submission. Choosing **Comment** with no comments to
+submit is treated as a no-op: it returns to the PR list without showing an
+error. `esc`/`q` cancels the prompt; `ctrl+c` exits without submitting.
 
 ### Diff tab
 

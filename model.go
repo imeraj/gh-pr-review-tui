@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -400,34 +401,95 @@ func (m model) loadDetail() tea.Cmd {
 	opts := m.filters.options(pr)
 	mine := m.threadsMine
 	return func() tea.Msg {
-		overview, oerr := r.prOverview(pr)
-		report, rerr := r.reviewView(opts)
-		threads, terr := r.threadsList(pr, opts.Unresolved, mine)
-		reviews, verr := r.prReviews(pr)
-		checks, cerr := r.prChecks(pr)
-		timeline, terr2 := r.prTimeline(pr)
-		reviewComments, rcommentErr := r.prReviewComments(pr)
-		issueComments, icommentErr := r.prIssueComments(pr)
-		diff, derr := r.prDiff(pr)
+		var (
+			overview       PR
+			oerr           error
+			report         ReviewReport
+			rerr           error
+			threads        []ThreadSummary
+			terr           error
+			reviews        []coreReview
+			verr           error
+			checks         []Check
+			cerr           error
+			timeline       []TimelineEvent
+			terr2          error
+			reviewComments []PostedComment
+			rcommentErr    error
+			issueComments  []PostedComment
+			icommentErr    error
+			diff           string
+			derr           error
+		)
 
-		var status CommitStatus
-		var runs []CheckRun
-		var serr, crerr error
+		// These calls are independent, and several of them are the slow part of
+		// opening a PR. Run them together so Overview and Diff appear as soon as
+		// the slowest source responds instead of after their summed latency.
+		var wg sync.WaitGroup
+		load := func(fn func()) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				fn()
+			}()
+		}
+		load(func() { overview, oerr = r.prOverview(pr) })
+		load(func() { report, rerr = r.reviewView(opts) })
+		load(func() { threads, terr = r.threadsList(pr, opts.Unresolved, mine) })
+		load(func() { reviews, verr = r.prReviews(pr) })
+		load(func() { checks, cerr = r.prChecks(pr) })
+		load(func() { timeline, terr2 = r.prTimeline(pr) })
+		load(func() { reviewComments, rcommentErr = r.prReviewComments(pr) })
+		load(func() { issueComments, icommentErr = r.prIssueComments(pr) })
+		load(func() { diff, derr = r.prDiff(pr) })
+		wg.Wait()
+
+		var (
+			status CommitStatus
+			serr   error
+			runs   []CheckRun
+			crerr  error
+		)
 		annotations := make(map[int64][]CheckAnnotation)
 		if ref := overview.HeadRefOid; ref != "" {
-			status, serr = r.commitStatuses(ref)
-			runs, crerr = r.checkRuns(ref)
+			var dep sync.WaitGroup
+			loadDep := func(fn func()) {
+				dep.Add(1)
+				go func() {
+					defer dep.Done()
+					fn()
+				}()
+			}
+			loadDep(func() { status, serr = r.commitStatuses(ref) })
+			loadDep(func() { runs, crerr = r.checkRuns(ref) })
+			dep.Wait()
+
+			var candidates []CheckRun
 			for _, run := range runs {
-				if len(annotations) >= 8 {
+				if len(candidates) >= 8 {
 					break
 				}
 				if run.Output.AnnotationsCount == 0 && !strings.EqualFold(run.Conclusion, "failure") {
 					continue
 				}
-				if found, err := r.checkAnnotations(run.ID); err == nil && len(found) > 0 {
-					annotations[run.ID] = found
-				}
+				candidates = append(candidates, run)
 			}
+			var mu sync.Mutex
+			var annotationsWG sync.WaitGroup
+			for _, run := range candidates {
+				run := run
+				annotationsWG.Add(1)
+				go func() {
+					defer annotationsWG.Done()
+					found, err := r.checkAnnotations(run.ID)
+					if err == nil && len(found) > 0 {
+						mu.Lock()
+						annotations[run.ID] = found
+						mu.Unlock()
+					}
+				}()
+			}
+			annotationsWG.Wait()
 		}
 
 		return detailMsg{
@@ -685,6 +747,46 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = fmt.Sprintf("💬 %d comments", len(replies))
 			return m, nil
 		}
+		if msg.label == "Submit review" {
+			noComment := isNoReviewCommentError(msg.err)
+			if noComment {
+				msg.err = nil
+			}
+			if msg.err != nil {
+				m.err = msg.err
+				m.status = "Submit review failed"
+				m.quitAfterSubmit = false
+				m.quitSubmitEvent = ""
+				m.rebuild()
+				return m, nil
+			}
+			m.err = nil
+			m.pendingReviewID = ""
+			if noComment {
+				m.status = "No comment to submit"
+			} else {
+				m.status = "Review submitted"
+				detail := strings.TrimSpace(msg.result)
+				if i := strings.Index(detail, "\n"); i >= 0 {
+					detail = detail[:i]
+				}
+				if len(detail) > 110 {
+					detail = detail[:107] + "…"
+				}
+				if detail != "" {
+					m.status += " • " + detail
+				}
+			}
+			if m.quitAfterSubmit {
+				return m.finishSubmit()
+			}
+			if m.view == viewPR {
+				m.loading = true
+				return m, m.loadDetail()
+			}
+			m.rebuild()
+			return m, nil
+		}
 		if msg.err != nil {
 			m.err = msg.err
 			m.status = msg.label + " failed"
@@ -707,25 +809,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if detail != "" {
 				m.status += " • " + detail
-			}
-		}
-		if msg.label == "Submit review" {
-			if msg.err != nil {
-				m.quitAfterSubmit = false
-				m.quitSubmitEvent = ""
-			} else if m.quitAfterSubmit {
-				m.quitAfterSubmit = false
-				m.quitSubmitEvent = ""
-				m.pendingReviewID = ""
-				m.status = "Review submitted"
-				if m.launchedWithPR {
-					return m, tea.Quit
-				}
-				m.view = viewPRs
-				m.selectedPR = nil
-				m.loading = true
-				m.applySize()
-				return m, m.loadPRs()
 			}
 		}
 		if m.view == viewPR && (msg.label == "Add comment" || strings.Contains(msg.label, "thread") || strings.Contains(msg.label, "review") || strings.Contains(msg.label, "Reply")) {
@@ -1182,6 +1265,7 @@ func (m model) openPRAt(pos int) (tea.Model, tea.Cmd) {
 	m.clearSelection()
 	m.lastClickRow = -1
 	m.applySize()
+	m.rebuild()
 	m.loading = true
 	m.err = nil
 	m.status = fmt.Sprintf("Opening PR #%d…", pr.Number)
@@ -1246,6 +1330,7 @@ func (m model) handlePRListKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.threadCursor = 0
 		m.clearRange()
 		m.applySize()
+		m.rebuild()
 		m.loading = true
 		m.err = nil
 		m.status = fmt.Sprintf("Opening PR #%d…", pr.Number)
@@ -1747,6 +1832,31 @@ func (m model) submitReviewNow(event string) (tea.Model, tea.Cmd) {
 	return m, m.runAction("Submit review", func() (string, error) {
 		return m.r.submitReview(SubmitOptions{PR: pr, ReviewID: reviewID, Event: event})
 	})
+}
+
+// isNoReviewCommentError matches gh-pr-review's response when a COMMENT review
+// is submitted without any actual comments. That is a no-op, not a failure.
+func isNoReviewCommentError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "could not comment") && strings.Contains(s, "pull request review")
+}
+
+func (m model) finishSubmit() (tea.Model, tea.Cmd) {
+	m.quitAfterSubmit = false
+	m.quitSubmitEvent = ""
+	m.pendingReviewID = ""
+	if m.launchedWithPR {
+		return m, tea.Quit
+	}
+	m.view = viewPRs
+	m.selectedPR = nil
+	m.loading = true
+	m.applySize()
+	m.rebuild()
+	return m, m.loadPRs()
 }
 
 func (m model) selectedThreadID() string {
@@ -2538,6 +2648,9 @@ func (m *model) buildSplitRows(lines []string) {
 }
 
 func (m *model) diffContent() string {
+	if m.loading && strings.TrimSpace(m.diffText) == "" {
+		return hintStyle.Render("Loading diff…")
+	}
 	lines := m.parseDiff()
 	if len(lines) == 0 {
 		return hintStyle.Render("No diff for this PR. Press w to open it in the browser.")
@@ -2579,6 +2692,9 @@ func gutterMarker(hasComment, active bool) string {
 }
 
 func (m *model) splitContent() string {
+	if m.loading && strings.TrimSpace(m.diffText) == "" {
+		return hintStyle.Render("Loading diff…")
+	}
 	m.parseDiff()
 	if len(m.splitRows) == 0 {
 		return hintStyle.Render("No diff for this PR. Press w to open it in the browser.")
@@ -2812,6 +2928,9 @@ func (m *model) overviewContent() string {
 		return hintStyle.Render("No pull request selected.")
 	}
 	pr := *m.selectedPR
+	if m.loading && strings.TrimSpace(pr.Title) == "" {
+		return hintStyle.Render(fmt.Sprintf("Loading PR #%d…", pr.Number))
+	}
 	width := m.detailViewport.Width - 4
 	if width < 20 {
 		width = 20
