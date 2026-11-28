@@ -30,8 +30,8 @@ gh-pr-review-tui
 
 There are no command-line options. On launch the PR list shows **my reviews**:
 all PRs where your review is requested, regardless of state. Press `a` for all
-PRs, `o` for open PRs, `m` for my reviews, `y` for my PRs (created by me), or `p`
-to open a PR by number or URL. The PR link form accepts only `enter` to open and
+PRs, `o` for open PRs, `m` for my reviews, `y` for my open PRs (created by me), or
+`p` to open a PR by number or URL. The PR link form accepts only `enter` to open and
 `esc` to cancel.
 
 ## Keybindings
@@ -62,7 +62,7 @@ bottom. Press `?`, `esc`, `enter` or `q` to close it.
 | `a` | show all PRs |
 | `o` | show open PRs |
 | `m` | my reviews (review requested from me) |
-| `y` | my PRs (created by me) |
+| `y` | my open PRs (created by me) |
 | `p` | open a PR by number or URL |
 
 ### PR detail
@@ -136,7 +136,17 @@ Press `2` to enter the Diff tab in **split mode**.
 | `s` | toggle **unified / split** view |
 | `g` / `G` | first / last line |
 | `ctrl+f` / `ctrl+b` | page down / up |
+| `/` | filter diff by file name or path |
 | `w` | open the PR in your browser |
+
+Press `/` to type a file name; the diff updates as you type and shows every
+file whose name matches, including copies in different directories. Directory
+components are ignored. Matching is case-insensitive and uses a substring, so
+`README` matches `README.md`. A full, untruncated preview below the input shows
+which name `tab` will insert and how many other names match. Press `tab` to
+accept it; press again to cycle through matches, or use `shift+tab` to go
+backwards. Press `enter` to apply the filter or `esc` to clear it and show the
+whole diff again. Opening another PR clears the filter.
 
 The gutter shows **old** and **new** line numbers side by side. Added and
 context lines target the RIGHT side; deleted lines target the LEFT side. Line
@@ -148,8 +158,8 @@ Wrapped segments keep the same line number and comment targets, and
 side-by-side cells wrap independently.
 
 The gutter uses icons instead of line backgrounds: `▸` marks the selected line
-and `🗨` marks a line with existing comments, including comments found through
-GitHub's comment API. Click `🗨` to open that line's comments in an overlay on
+and `❝` marks a line with existing comments, including comments found through
+GitHub's comment API. Click `❝` to open that line's comments in an overlay on
 the same window; click outside the overlay, or press `esc`/`enter`, to close.
 Click `[ Reply ]` or press `r` to reply. Handles are shown for every author, and
 thread/review/comment IDs are never displayed.
@@ -171,7 +181,7 @@ Mouse is enabled throughout:
 - click a tab to switch; click a PR or diff line to select
 - double-click to open/comment; drag or shift-click to select a range
 - use the wheel to scroll
-- click `🗨` to view comments for that line
+- click `❝` to view comments for that line
 - click underlined URLs in Overview or comment overlays to open them
 - click `[ Reply ]` in the comment overlay to start a reply
 

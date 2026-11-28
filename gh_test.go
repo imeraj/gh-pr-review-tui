@@ -1004,6 +1004,130 @@ func TestViewportHeightMatchesClickMapping(t *testing.T) {
 	}
 }
 
+func TestDiffFilenameFilter(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 42)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.view = viewPR
+	m.tab = tabDiff
+	m.diffMode = diffUnified
+	m.diffText = strings.Join([]string{
+		"diff --git a/internal/parser.go b/internal/parser.go",
+		"@@ -1 +1 @@",
+		"-old",
+		"+new",
+		"diff --git a/README.md b/README.md",
+		"@@ -1 +1 @@",
+		"-before",
+		"+after",
+		"diff --git a/docs/README.md b/docs/README.md",
+		"@@ -1 +1 @@",
+		"-oldnote",
+		"+guide",
+		"diff --git a/notes.md b/notes.md",
+		"@@ -1 +1 @@",
+		"-oldnote2",
+		"+memo",
+	}, "\n") + "\n"
+
+	typeKeys := func(keys string) {
+		t.Helper()
+		for _, ch := range keys {
+			m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(string(ch))})
+		}
+	}
+
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	if !m.diffFiltering || m.viewportTop() != 5 {
+		t.Fatalf("diff filter did not open: filtering=%v top=%d", m.diffFiltering, m.viewportTop())
+	}
+	typeKeys("README")
+	view := m.diffContent()
+	if !strings.Contains(view, "after") || !strings.Contains(view, "guide") ||
+		strings.Contains(view, "+new") || strings.Contains(view, "+memo") {
+		t.Fatalf("live filter did not isolate README files: %q", view)
+	}
+	if !strings.Contains(m.renderBase(), "tab → README.md") || strings.Contains(m.renderBase(), "(+1 more)") {
+		t.Fatalf("filter preview should show the only matching name: %q", m.renderBase())
+	}
+
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyTab})
+	if got := m.diffFilter.Value(); got != "README.md" {
+		t.Fatalf("tab completion = %q, want README.md", got)
+	}
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.diffFiltering || m.viewportTop() != 3 {
+		t.Fatalf("diff filter did not close: filtering=%v top=%d", m.diffFiltering, m.viewportTop())
+	}
+	view = m.diffContent()
+	if !strings.Contains(view, "after") || !strings.Contains(view, "guide") ||
+		strings.Contains(view, "+new") || strings.Contains(view, "+memo") {
+		t.Fatalf("applied filter did not show every README.md file: %q", view)
+	}
+	if !strings.Contains(m.renderFooter(), "file: README.md") {
+		t.Fatalf("footer does not show active filter: %q", m.renderFooter())
+	}
+
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyEsc})
+	view = m.diffContent()
+	if !strings.Contains(view, "+new") || !strings.Contains(view, "+after") ||
+		!strings.Contains(view, "+guide") || !strings.Contains(view, "+memo") {
+		t.Fatalf("esc did not clear filter: %q", view)
+	}
+	if strings.Contains(m.renderFooter(), "file:") {
+		t.Fatalf("footer still shows filter after clear: %q", m.renderFooter())
+	}
+
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	typeKeys("m")
+	if !strings.Contains(m.renderBase(), "tab → README.md (+1 more)") {
+		t.Fatalf("preview did not count other names: %q", m.renderBase())
+	}
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyTab})
+	if got := m.diffFilter.Value(); got != "README.md" {
+		t.Fatalf("first tab completion = %q, want README.md", got)
+	}
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyTab})
+	if got := m.diffFilter.Value(); got != "notes.md" {
+		t.Fatalf("second tab completion = %q, want notes.md", got)
+	}
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyShiftTab})
+	if got := m.diffFilter.Value(); got != "README.md" {
+		t.Fatalf("shift+tab completion = %q, want README.md", got)
+	}
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyEsc})
+}
+
+func TestDiffFilenameFilterNoMatch(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 42)
+	m.diffText = "diff --git a/main.go b/main.go\n@@ -1 +1 @@\n-old\n+new\n"
+	m.diffFilter.SetValue("missing.rs")
+	lines := m.parseDiff()
+	if len(lines) != 0 {
+		t.Fatalf("filtered diff has %d lines: %q", len(lines), lines)
+	}
+	if got := m.noDiffMessage(); !strings.Contains(got, "No files match filter: missing.rs") {
+		t.Fatalf("no-match message = %q", got)
+	}
+}
+
+func TestDiffFilterMatchesFileNameOnly(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 42)
+	m.diffText = "diff --git a/docs/README.md b/docs/README.md\n@@ -1 +1 @@\n-old\n+guide\n"
+
+	m.diffFilter.SetValue("docs")
+	if lines := m.parseDiff(); len(lines) != 0 {
+		t.Fatalf("directory component matched: %q", lines)
+	}
+	m.diffFilter.SetValue("README")
+	if lines := m.parseDiff(); len(lines) == 0 {
+		t.Fatal("file name did not match")
+	}
+}
+
 func TestSplitDiffNumbersBlankLines(t *testing.T) {
 	r, _ := fakeRunner(t)
 	m := newModel(r, 42)
@@ -1393,7 +1517,7 @@ func TestPRListScopeKeys(t *testing.T) {
 		{"a", "all", "", "Listing all PRs…"},
 		{"o", "open", "", "Listing open PRs…"},
 		{"m", "all", reviewRequestedSearch, "Listing my reviews…"},
-		{"y", "all", myPRsSearch, "Listing my PRs…"},
+		{"y", "open", myPRsSearch, "Listing my open PRs…"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.key, func(t *testing.T) {

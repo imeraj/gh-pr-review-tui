@@ -174,32 +174,36 @@ type model struct {
 	prViewport viewport.Model
 	prLines    []int
 
-	selectedPR     *PR
-	report         ReviewReport
-	diffText       string
-	diffLines      []diffLineMeta
-	diffRows       []int
-	diffCursor     int
-	diffMode       diffMode
-	diffScreenRows []int // screen line -> logical diff row
-	diffRowScreens []int // logical diff row -> first screen line
-	splitRows      []splitRow
-	splitRowNums   []int
-	splitCursor    int
-	diffSide       int // 0 = LEFT, 1 = RIGHT in split mode
-	flat           []flatComment
-	threads        []ThreadSummary
-	reviews        []coreReview
-	checks         []Check
-	commitStatus   CommitStatus
-	checkRuns      []CheckRun
-	annotations    map[int64][]CheckAnnotation
-	timeline       []TimelineEvent
-	reviewComments []PostedComment
-	issueComments  []PostedComment
-	media          []mediaItem
-	detailViewport viewport.Model
-	detailLines    []int
+	selectedPR         *PR
+	report             ReviewReport
+	diffText           string
+	diffLines          []diffLineMeta
+	diffRows           []int
+	diffCursor         int
+	diffMode           diffMode
+	diffFilter         textinput.Model
+	diffFiltering      bool
+	diffCompletionIdx  int
+	diffCompletionBase string
+	diffScreenRows     []int // screen line -> logical diff row
+	diffRowScreens     []int // logical diff row -> first screen line
+	splitRows          []splitRow
+	splitRowNums       []int
+	splitCursor        int
+	diffSide           int // 0 = LEFT, 1 = RIGHT in split mode
+	flat               []flatComment
+	threads            []ThreadSummary
+	reviews            []coreReview
+	checks             []Check
+	commitStatus       CommitStatus
+	checkRuns          []CheckRun
+	annotations        map[int64][]CheckAnnotation
+	timeline           []TimelineEvent
+	reviewComments     []PostedComment
+	issueComments      []PostedComment
+	media              []mediaItem
+	detailViewport     viewport.Model
+	detailLines        []int
 
 	pendingReviewID string
 	commit          string
@@ -260,6 +264,7 @@ func newModel(r ghRunner, initialPR int) model {
 		spinner:            spinner.New(),
 		pendingReviewID:    "",
 		diffMode:           diffSplit,
+		diffCompletionIdx:  -1,
 		selAnchor:          -1,
 		selHead:            -1,
 	}
@@ -267,6 +272,9 @@ func newModel(r ghRunner, initialPR int) model {
 	m.prFilter = textinput.New()
 	m.prFilter.Placeholder = "filter by title, number, author, branch"
 	m.prFilter.Prompt = "/ "
+	m.diffFilter = textinput.New()
+	m.diffFilter.Placeholder = "file name (tab completes)"
+	m.diffFilter.Prompt = "/ "
 	m.prViewport = viewport.New(80, 20)
 	m.detailViewport = viewport.New(80, 20)
 	m.diffSide = 1
@@ -803,7 +811,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // forwardToInput gives component-internal messages (notably the result of a
 // clipboard paste) to the input that is currently accepting text.
 func (m model) forwardToInput(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if m.form.kind == formNone && !m.filtering {
+	if m.form.kind == formNone && !m.filtering && !m.diffFiltering {
 		return m, nil
 	}
 	var cmd tea.Cmd
@@ -819,6 +827,11 @@ func (m model) forwardToInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	} else if m.filtering {
 		m.prFilter, cmd = m.prFilter.Update(msg)
+	} else if m.diffFiltering {
+		m.diffFilter, cmd = m.diffFilter.Update(msg)
+		m.diffCompletionIdx = -1
+		m.diffCompletionBase = strings.TrimSpace(m.diffFilter.Value())
+		m.rebuild()
 	}
 	return m, cmd
 }
@@ -875,6 +888,9 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.filtering {
 		return m.handleFilterKey(k)
+	}
+	if m.diffFiltering {
+		return m.handleDiffFilterKey(k)
 	}
 
 	switch s {
@@ -988,6 +1004,11 @@ func (m model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 	if m.view == viewPR && msg.Y == 2 {
 		if tab := m.tabAtX(msg.X); tab >= 0 {
+			if m.diffFiltering {
+				m.diffFiltering = false
+				m.diffFilter.Blur()
+				m.applySize()
+			}
 			m.tab = tabKind(tab)
 			m.clearSelection()
 			m.rebuild()
@@ -1189,12 +1210,26 @@ func (m model) inSelectedRange(row int) bool {
 	return ok && row >= lo && row <= hi && lo != hi
 }
 
+func (m model) showDiffFilter() bool {
+	return m.view == viewPR && m.tab == tabDiff && m.diffFiltering
+}
+
+func (m model) showDiffFilterPreview() bool {
+	return m.showDiffFilter() && m.diffCompletionPreview() != ""
+}
+
 func (m model) viewportTop() int {
 	if m.view == viewPRs {
 		if m.filtering {
 			return 3
 		}
 		return 2
+	}
+	if m.showDiffFilter() {
+		if m.showDiffFilterPreview() {
+			return 5
+		}
+		return 4
 	}
 	return 3
 }
@@ -1284,6 +1319,7 @@ func (m model) openPRAt(pos int) (tea.Model, tea.Cmd) {
 	m.media = nil
 	m.view = viewPR
 	m.tab = tabOverview
+	m.resetDiffFilter()
 	m.clearSelection()
 	m.lastClickRow = -1
 	m.applySize()
@@ -1349,6 +1385,7 @@ func (m model) handlePRListKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.media = nil
 		m.view = viewPR
 		m.tab = tabOverview
+		m.resetDiffFilter()
 		m.clearRange()
 		m.applySize()
 		m.rebuild()
@@ -1363,7 +1400,7 @@ func (m model) handlePRListKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "m":
 		return m.setPRScope("all", reviewRequestedSearch, "my reviews")
 	case "y":
-		return m.setPRScope("all", myPRsSearch, "my PRs")
+		return m.setPRScope("open", myPRsSearch, "my open PRs")
 	case "p":
 		return m.openForm(formPRLink)
 	}
@@ -1419,6 +1456,14 @@ func (m model) handleDetailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m model) handleDiffKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
+	case "/":
+		m.diffFiltering = true
+		m.diffCompletionIdx = -1
+		m.diffCompletionBase = strings.TrimSpace(m.diffFilter.Value())
+		cmd := m.diffFilter.Focus()
+		m.applySize()
+		m.rebuild()
+		return m, cmd
 	case "s":
 		if m.diffMode == diffUnified {
 			m.diffMode = diffSplit
@@ -1886,6 +1931,118 @@ func (m model) handleFilterKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+// ---------- diff filename filter ----------
+
+func (m model) diffFilterQuery() string {
+	return strings.ToLower(strings.TrimSpace(m.diffFilter.Value()))
+}
+
+func (m *model) resetDiffPosition() {
+	m.diffCursor = 0
+	m.splitCursor = 0
+	m.diffSide = 1
+	m.selSide = 1
+	m.clearRange()
+	m.diffScreenRows = nil
+	m.diffRowScreens = nil
+	m.detailViewport.SetYOffset(0)
+}
+
+func (m *model) resetDiffFilter() {
+	m.diffFiltering = false
+	m.diffFilter.Blur()
+	m.diffFilter.SetValue("")
+	m.diffCompletionIdx = -1
+	m.diffCompletionBase = ""
+	m.resetDiffPosition()
+}
+
+func (m model) handleDiffFilterKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	s := commandKeyString(k)
+	switch s {
+	case "tab", "shift+tab":
+		return m.completeDiffFilter(s == "shift+tab")
+	case "enter":
+		m.diffFiltering = false
+		m.diffFilter.Blur()
+		m.diffCompletionIdx = -1
+		m.resetDiffPosition()
+		m.applySize()
+		m.rebuild()
+		if m.diffFilterQuery() == "" {
+			m.status = "Diff filter cleared"
+		} else {
+			m.status = "Diff filtered to " + strings.TrimSpace(m.diffFilter.Value())
+		}
+		return m, nil
+	case "esc":
+		m.resetDiffFilter()
+		m.applySize()
+		m.rebuild()
+		m.status = "Diff filter cleared"
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.diffFilter, cmd = m.diffFilter.Update(k)
+	m.diffCompletionIdx = -1
+	m.diffCompletionBase = strings.TrimSpace(m.diffFilter.Value())
+	m.resetDiffPosition()
+	m.rebuild()
+	return m, cmd
+}
+
+func (m model) diffCompletionMatches() []string {
+	return matchingDiffFileNames(m.diffFileNames(), m.diffCompletionBase)
+}
+
+// diffCompletionPreview returns the path the next tab will insert, plus how
+// many other matches remain. An empty string means there is nothing to show.
+func (m model) diffCompletionPreview() string {
+	matches := m.diffCompletionMatches()
+	if len(matches) == 0 {
+		return ""
+	}
+	idx := m.diffCompletionIdx + 1
+	if m.diffCompletionIdx < 0 || idx >= len(matches) {
+		idx = 0
+	}
+	preview := "tab → " + matches[idx]
+	if len(matches) > 1 {
+		preview += fmt.Sprintf(" (+%d more)", len(matches)-1)
+	}
+	return hintStyle.Render(preview)
+}
+
+// completeDiffFilter fills the filter with a file path from the diff. Repeated
+// tab presses cycle through every path matching the text typed before the first
+// completion; shift+tab walks backwards.
+func (m model) completeDiffFilter(backwards bool) (tea.Model, tea.Cmd) {
+	matches := m.diffCompletionMatches()
+	if len(matches) == 0 {
+		m.status = "No file matches " + m.diffCompletionBase
+		return m, nil
+	}
+	idx := m.diffCompletionIdx
+	if idx < 0 || idx >= len(matches) {
+		idx = 0
+	} else if backwards {
+		idx--
+		if idx < 0 {
+			idx = len(matches) - 1
+		}
+	} else {
+		idx++
+		if idx >= len(matches) {
+			idx = 0
+		}
+	}
+	m.diffCompletionIdx = idx
+	m.diffFilter.SetValue(matches[idx])
+	m.resetDiffPosition()
+	m.rebuild()
+	return m, nil
+}
+
 // ---------- forms ----------
 
 func textField(label, value, placeholder string) formField {
@@ -2189,6 +2346,7 @@ func (m model) submitForm() (model, tea.Cmd) {
 		m.media = nil
 		m.view = viewPR
 		m.tab = tabOverview
+		m.resetDiffFilter()
 		m.clearRange()
 		m.applySize()
 		m.rebuild()
@@ -2234,12 +2392,15 @@ func (m model) prNumber() int {
 
 func (m *model) applySize() {
 	// Header is 2 lines and footer is 3. The PR detail view adds one tab line;
-	// the filter input adds one line when active.
+	// an active filter input adds one more line.
 	reserved := 5
 	if m.view == viewPR {
 		reserved++
 	}
-	if m.view == viewPRs && m.filtering {
+	if (m.view == viewPRs && m.filtering) || m.showDiffFilter() {
+		reserved++
+	}
+	if m.showDiffFilterPreview() {
 		reserved++
 	}
 	h := m.height - reserved
@@ -2255,6 +2416,7 @@ func (m *model) applySize() {
 	m.detailViewport.Width = w
 	m.detailViewport.Height = h
 	m.prFilter.Width = 40
+	m.diffFilter.Width = max(20, m.width-8)
 	for i := range m.form.fields {
 		switch m.form.fields[i].kind {
 		case fieldArea:
@@ -2412,8 +2574,182 @@ func postedCommentLine(c PostedComment) *int {
 	return c.OriginalLine
 }
 
+// diffPathTokens splits the path portion of a diff header, keeping quoted
+// paths (Git quotes names containing spaces) as a single token.
+func diffPathTokens(s string) []string {
+	var tokens []string
+	for i := 0; i < len(s); {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		if s[i] == '"' {
+			start := i
+			i++
+			for i < len(s) {
+				if s[i] == '\\' {
+					i += 2
+					continue
+				}
+				if s[i] == '"' {
+					i++
+					break
+				}
+				i++
+			}
+			if i > len(s) {
+				i = len(s)
+			}
+			tokens = append(tokens, s[start:i])
+			continue
+		}
+		start := i
+		for i < len(s) && s[i] != ' ' && s[i] != '\t' {
+			i++
+		}
+		tokens = append(tokens, s[start:i])
+	}
+	return tokens
+}
+
+func cleanDiffPath(token, prefix string) string {
+	token = strings.TrimSpace(token)
+	if len(token) >= 2 && token[0] == '"' && token[len(token)-1] == '"' {
+		if unquoted, err := strconv.Unquote(token); err == nil {
+			token = unquoted
+		}
+	}
+	token = strings.TrimPrefix(token, prefix)
+	if token == "/dev/null" {
+		return ""
+	}
+	return token
+}
+
+func diffGitPath(line string) string {
+	tokens := diffPathTokens(strings.TrimPrefix(line, "diff --git "))
+	if len(tokens) < 2 {
+		return ""
+	}
+	return cleanDiffPath(tokens[1], "b/")
+}
+
+func diffPlusPath(line string) string {
+	tokens := diffPathTokens(strings.TrimPrefix(line, "+++ "))
+	if len(tokens) == 0 {
+		return ""
+	}
+	return cleanDiffPath(tokens[0], "b/")
+}
+
+func diffMinusPath(line string) string {
+	tokens := diffPathTokens(strings.TrimPrefix(line, "--- "))
+	if len(tokens) == 0 {
+		return ""
+	}
+	return cleanDiffPath(tokens[0], "a/")
+}
+
+func diffSectionPath(section []string) string {
+	for _, line := range section {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			if p := diffGitPath(line); p != "" {
+				return p
+			}
+		case strings.HasPrefix(line, "+++ "):
+			if p := diffPlusPath(line); p != "" {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+// diffSections splits a patch into one block per changed file.
+func diffSections(raw string) [][]string {
+	lines := strings.Split(strings.TrimRight(raw, "\n"), "\n")
+	var sections [][]string
+	var current []string
+	for _, line := range lines {
+		if strings.HasPrefix(line, "diff --git ") {
+			if len(current) > 0 {
+				sections = append(sections, current)
+			}
+			current = []string{line}
+			continue
+		}
+		if len(current) > 0 {
+			current = append(current, line)
+		}
+	}
+	if len(current) > 0 {
+		sections = append(sections, current)
+	}
+	return sections
+}
+
+func diffFileName(path string) string {
+	if i := strings.LastIndex(path, "/"); i >= 0 {
+		return path[i+1:]
+	}
+	return path
+}
+
+func (m model) diffFileNames() []string {
+	seen := make(map[string]bool)
+	var names []string
+	for _, section := range diffSections(m.diffText) {
+		name := diffFileName(diffSectionPath(section))
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// matchingDiffFileNames matches only file names, never directory components.
+// Multiple files with the same name all remain in the results.
+func matchingDiffFileNames(names []string, query string) []string {
+	q := strings.ToLower(diffFileName(strings.TrimSpace(query)))
+	if q == "" {
+		return names
+	}
+	var out []string
+	for _, name := range names {
+		if strings.Contains(strings.ToLower(name), q) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// filteredDiffText keeps every file section whose name matches the active
+// filter, so duplicate names in different directories all appear.
+func (m model) filteredDiffText() string {
+	if strings.TrimSpace(m.diffFilter.Value()) == "" {
+		return m.diffText
+	}
+	matched := make(map[string]bool)
+	for _, name := range matchingDiffFileNames(m.diffFileNames(), m.diffFilter.Value()) {
+		matched[name] = true
+	}
+	var out []string
+	for _, section := range diffSections(m.diffText) {
+		if matched[diffFileName(diffSectionPath(section))] {
+			out = append(out, section...)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 func (m *model) parseDiff() []string {
-	raw := strings.TrimRight(m.diffText, "\n")
+	raw := strings.TrimRight(m.filteredDiffText(), "\n")
 	if strings.TrimSpace(raw) == "" {
 		m.diffLines = nil
 		m.diffRows = nil
@@ -2430,26 +2766,17 @@ func (m *model) parseDiff() []string {
 		m.diffRows[i] = i
 		switch {
 		case strings.HasPrefix(line, "diff --git "):
-			fields := strings.Fields(line)
-			if len(fields) >= 4 {
-				path = strings.TrimPrefix(fields[3], "b/")
+			if p := diffGitPath(line); p != "" {
+				path = p
 			}
 		case strings.HasPrefix(line, "+++ "):
-			fields := strings.Fields(strings.TrimPrefix(line, "+++ "))
-			if len(fields) > 0 {
-				p := strings.TrimPrefix(fields[0], "b/")
-				if p != "" && p != "/dev/null" {
-					path = p
-				}
+			if p := diffPlusPath(line); p != "" {
+				path = p
 			}
 		case strings.HasPrefix(line, "--- "):
 			if path == "" {
-				fields := strings.Fields(strings.TrimPrefix(line, "--- "))
-				if len(fields) > 0 {
-					p := strings.TrimPrefix(fields[0], "a/")
-					if p != "" && p != "/dev/null" {
-						path = p
-					}
+				if p := diffMinusPath(line); p != "" {
+					path = p
 				}
 			}
 		case strings.HasPrefix(line, "@@ "):
@@ -2559,13 +2886,20 @@ func (m *model) buildSplitRows(lines []string) {
 	m.splitCursor = clamp(m.splitCursor, 0, max(0, len(rows)-1))
 }
 
+func (m model) noDiffMessage() string {
+	if q := m.diffFilterQuery(); q != "" {
+		return hintStyle.Render("No files match filter: " + strings.TrimSpace(m.diffFilter.Value()))
+	}
+	return hintStyle.Render("No diff for this PR. Press w to open it in the browser.")
+}
+
 func (m *model) diffContent() string {
 	if m.loading && strings.TrimSpace(m.diffText) == "" {
 		return hintStyle.Render("Loading diff…")
 	}
 	lines := m.parseDiff()
 	if len(lines) == 0 {
-		return hintStyle.Render("No diff for this PR. Press w to open it in the browser.")
+		return m.noDiffMessage()
 	}
 	var b strings.Builder
 	for i, line := range lines {
@@ -2609,7 +2943,7 @@ func (m *model) splitContent() string {
 	}
 	m.parseDiff()
 	if len(m.splitRows) == 0 {
-		return hintStyle.Render("No diff for this PR. Press w to open it in the browser.")
+		return m.noDiffMessage()
 	}
 	textWidth := m.splitTextWidth() // number (4) + gutter marker (3) + cell space (1)
 
@@ -3298,7 +3632,14 @@ func (m model) renderBase() string {
 		}
 		body = filterLine + m.prViewport.View()
 	} else {
-		body = m.renderTabs() + "\n" + m.detailViewport.View()
+		body = m.renderTabs() + "\n"
+		if m.showDiffFilter() {
+			body += m.diffFilter.View() + "\n"
+			if preview := m.diffCompletionPreview(); preview != "" {
+				body += preview + "\n"
+			}
+		}
+		body += m.detailViewport.View()
 	}
 
 	footer := m.renderFooter()
@@ -3334,11 +3675,14 @@ func (m model) renderFooter() string {
 	}
 	var keys string
 	if m.view == viewPRs {
-		keys = "↑/↓ move • enter open • a all PRs • o open PRs • m my reviews • y my PRs • p PR link • / filter • R repo • r refresh • ? help • q quit"
+		keys = "↑/↓ move • enter open • a all PRs • o open PRs • m my reviews • y my open PRs • p PR link • / filter • R repo • r refresh • ? help • q quit"
 	} else if m.tab == tabOverview {
 		keys = "1 overview • 2 diff • ctrl+r sync • w browser • q " + m.quitHint()
 	} else {
-		keys = "↑/↓ select • drag/shift-click range • enter/c comment • click 🗨 view • s split/unified • ctrl+r sync • w browser • q " + m.quitHint()
+		keys = "↑/↓ select • drag/shift-click range • enter/c comment • click " + commentGlyph + " view • / filter file • s split/unified • ctrl+r sync • w browser • q " + m.quitHint()
+		if q := strings.TrimSpace(m.diffFilter.Value()); q != "" {
+			keys += " • file: " + q
+		}
 	}
 	return status + "\n" + hintStyle.Render(keys)
 }
@@ -3601,7 +3945,7 @@ func (m model) helpLines() []string {
 	line("a", "all PRs")
 	line("o", "open PRs")
 	line("m", "all my reviews (review requested from me)")
-	line("y", "my PRs (created by me)")
+	line("y", "my open PRs (created by me)")
 	line("p", "open a PR by number or URL")
 
 	section("PR detail tabs")
@@ -3618,12 +3962,13 @@ func (m model) helpLines() []string {
 	line("g / G", "first / last line")
 	line("ctrl+f / b", "page down / up")
 	line("mouse", "click to select, drag/shift-click a range, double-click to comment")
-	line("click 🗨", "view existing comment on that line")
+	line("click "+commentGlyph, "view existing comment on that line")
 	line("wheel", "scroll the diff (long lines wrap to window width)")
+	line("/", "filter diff by file name (tab previews/completes, enter apply, esc clear)")
 	line("w", "open PR in browser")
 
 	section("Comment box")
-	line("click 🗨", "open comments for a diff line")
+	line("click "+commentGlyph, "open comments for a diff line")
 	line("[ Reply ] / r", "reply to that thread")
 	line("esc / enter", "close")
 
