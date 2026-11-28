@@ -15,10 +15,11 @@ import (
 // ghRunner is the only place that shells out. Keeping it small makes it easy
 // to point the TUI at a fake `gh` binary in tests.
 type ghRunner struct {
-	Bin   string
-	Repo  string
-	Limit int
-	State string // open, closed, all
+	Bin    string
+	Repo   string
+	Limit  int
+	State  string // open, closed, all
+	Search string // optional gh pr list --search filter
 }
 
 // PR mirrors the subset of `gh pr list --json` fields the TUI needs.
@@ -388,6 +389,9 @@ func (r ghRunner) listPRs() ([]PR, error) {
 		"--limit", strconv.Itoa(r.Limit),
 		"--state", r.State,
 	}
+	if r.Search != "" {
+		args = append(args, "--search", r.Search)
+	}
 	if r.Repo != "" {
 		args = append(args, "-R", r.Repo)
 	}
@@ -744,34 +748,4 @@ func (r ghRunner) reply(o ReplyOptions) (string, error) {
 	}
 	raw, err := r.run(args...)
 	return string(raw), err
-}
-
-func (r ghRunner) resolveThread(pr int, threadID string, resolve bool) (string, error) {
-	verb := "unresolve"
-	if resolve {
-		verb = "resolve"
-	}
-	args := append([]string{"pr-review", "threads", verb}, r.selector(pr)...)
-	args = append(args, "--thread-id", threadID)
-	raw, err := r.run(args...)
-	return string(raw), err
-}
-
-// parsePRArg accepts a bare number or a GitHub PR URL.
-func parsePRArg(arg string) (repo string, pr int, ok bool) {
-	if n, err := strconv.Atoi(strings.TrimSpace(arg)); err == nil && n > 0 {
-		return "", n, true
-	}
-	u, err := url.Parse(strings.TrimSpace(arg))
-	if err != nil || u.Host == "" {
-		return "", 0, false
-	}
-	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(parts) >= 4 && parts[2] == "pull" {
-		n, err := strconv.Atoi(parts[3])
-		if err == nil && n > 0 {
-			return parts[0] + "/" + parts[1], n, true
-		}
-	}
-	return "", 0, false
 }

@@ -13,12 +13,11 @@ diffs, open posted comments, reply, and submit reviews.
 | --- | --- |
 | PR patch (`gh pr diff`) | **Diff** tab (`2`); split by default, `s` toggles unified |
 | `review view` | Loads completed reviews, inline comments, and thread metadata |
-| `review --start` | `t` |
+| `review --start` | automatic when adding a comment or submitting |
 | `review --add-comment` | `enter` / `c` on a selected Diff line |
-| `review --submit` | `q` → `1`/`2`/`3`, or `S` |
+| `review --submit` | `q` → `c`/`a`/`r`, or `S` |
 | `comments reply` | `[ Reply ]` or `r` in the comment overlay |
 | `threads list` | Loads thread metadata for diff comment bubbles |
-| `threads resolve` / `unresolve` | Implemented in `gh.go`, not surfaced in the UI |
 
 It also uses `gh pr list` to pick a PR, `gh repo view` to detect the current
 repository, `gh pr checks` for CI status, and `gh api` for review states, commit
@@ -38,28 +37,18 @@ Only source code is tracked; build output under `bin/` is ignored.
 
 ## Run
 
+Run `gh-pr-review-tui` from a directory inside a GitHub repository. The
+repository is detected automatically; press `R` in the app to change it.
+
 ```sh
-# detect repo from the current directory, list open PRs
 gh-pr-review-tui
-
-# explicit repo / state / limit
-gh-pr-review-tui -R owner/repo -state all -limit 100
-
-# open a PR directly (number or URL)
-gh-pr-review-tui -R owner/repo -pr 42
-gh-pr-review-tui https://github.com/owner/repo/pull/42
 ```
 
-Flags:
-
-```
--R string      repository in owner/repo format
--pr int        open a pull request number directly
--state string  open, closed or all (default open)
--limit int     max PRs to list (default 50)
--gh string     path to gh binary (default "gh")
--version       print version
-```
+There are no command-line options. On launch the PR list shows **my reviews**:
+all PRs where your review is requested, regardless of state. Press `a` for all
+PRs, `o` for open PRs, `m` for my reviews, `y` for my PRs (created by me), or `p`
+to open a PR by number or URL. The PR link form accepts only `enter` to open and
+`esc` to cancel.
 
 ## Keybindings
 
@@ -69,19 +58,28 @@ Flags:
 | --- | --- |
 | `q` | quit; in PR detail, first choose a review event to submit |
 | `?` | help |
-| `r`, `F5` | refresh |
-| `R` | change repository |
-| `l` | back to PR list from PR detail |
+| `r` | refresh |
+| `R` | change repository (`enter` to apply, `esc` to cancel) |
+
+### Help
+
+Press `?` to open the scrollable keyboard reference. Use `↑`/`↓` or the wheel
+to scroll one line, `pgup`/`pgdown` to page, and `g`/`G` to jump to the top or
+bottom. Press `?`, `esc`, `enter` or `q` to close it.
 
 ### Pull request list
 
 | Key | Action |
 | --- | --- |
-| `j`/`k`, `↑`/`↓` | move |
+| `↑`/`↓` | move |
 | `g` / `G` | first / last |
 | `enter` | open PR |
 | `/` | filter by title, number, author or branch |
-| `s` | cycle open → closed → all |
+| `a` | show all PRs |
+| `o` | show open PRs |
+| `m` | my reviews (review requested from me) |
+| `y` | my PRs (created by me) |
+| `p` | open a PR by number or URL |
 
 ### PR detail
 
@@ -89,14 +87,14 @@ Flags:
 | --- | --- |
 | `1`, `2` | Overview / Diff tab |
 | `tab` | switch to the other tab |
-| `t` | start / resume pending review |
-| `q` | submit a review event, then return to the PR list or quit |
 | `S` | submit a `COMMENT` review without quitting |
 | `ctrl+r` | reload PR data and comments from GitHub |
 | `w` | open the PR in a browser |
-| `l` | list PRs (back to the PR list without reviewing) |
+| `q` | submit a review event, then quit or return to the PR list |
 
-`3` is intentionally unused; there is no Threads tab.
+The `q` modal uses `c` for COMMENT, `a` for APPROVE and `r` for
+REQUEST CHANGES; `l` there returns to the PR list without submitting, and `q`
+cancels. `3` is intentionally unused; there is no Threads tab.
 
 ### Overview tab
 
@@ -135,15 +133,13 @@ GitHub:
 
 | Key | Event |
 | --- | --- |
-| `1` | Comment |
-| `2` | Approve |
-| `3` | Request changes |
+| `c` | Comment |
+| `a` | Approve |
+| `r` | Request changes |
 
-If the app was launched without a PR argument, it returns to the PR list and
-refreshes it after submission. If it was launched directly into a PR (`-pr` or a
-PR URL), it quits after submission. Choosing **Comment** with no comments to
-submit is treated as a no-op: it returns to the PR list without showing an
-error. To leave without reviewing, press `l` in PR detail.
+After submission the app returns to the PR list and refreshes it. To leave
+without reviewing, press `q` and then `l` in the review modal. Press `S` to
+submit a `COMMENT` review without leaving PR detail.
 
 ### Diff tab
 
@@ -151,7 +147,7 @@ Press `2` to enter the Diff tab in **split mode**.
 
 | Key | Action |
 | --- | --- |
-| `j`/`k` | next / previous commentable line |
+| `↑`/`↓` | next / previous commentable line |
 | `enter`, `c` | inline comment on the selected line(s) |
 | `s` | toggle **unified / split** view |
 | `g` / `G` | first / last line |
@@ -199,9 +195,10 @@ Comments from other people are **not polled automatically**. Press `ctrl+r`
 anywhere in PR detail to reload PR data, review comments, and threads. The
 status bar confirms with `✓ Comments synced`.
 
-Forms use `tab` / `shift+tab` to move between fields, `←`/`→` to change
+Most forms use `tab` / `shift+tab` to move between fields, `←`/`→` to change
 choices, `enter` to advance/submit, `ctrl+s` to submit from a multi-line body,
-and `esc` to cancel. Submitting a review asks for confirmation.
+and `esc` to cancel. The repository and PR link forms accept only `enter` and
+`esc`. Submitting a review asks for confirmation.
 
 ## Design
 

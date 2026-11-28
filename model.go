@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -30,7 +31,6 @@ type tabKind int
 const (
 	tabOverview tabKind = iota
 	tabDiff
-	tabThreads
 )
 
 type formKind int
@@ -38,14 +38,9 @@ type formKind int
 const (
 	formNone formKind = iota
 	formRepo
-	formFilter
-	formStart
 	formAddComment
-	formSubmit
 	formReply
-	formReviewID
-	formCommit
-	formThreadID
+	formPRLink
 )
 
 type confirmKind int
@@ -54,65 +49,13 @@ const (
 	confirmNone confirmKind = iota
 	confirmSubmit
 	confirmQuit
-	confirmResolve
-	confirmUnresolve
 )
 
-type viewFilters struct {
-	Reviewer    string
-	States      string
-	Tail        int
-	Unresolved  bool
-	NotOutdated bool
-	IncludeIDs  bool
-}
-
-const completedStates = "APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED"
-
-func (f viewFilters) effectiveStates() string {
-	if strings.TrimSpace(f.States) == "" {
-		return completedStates
-	}
-	return f.States
-}
-
-func (f viewFilters) options(pr int) ReviewViewOptions {
-	return ReviewViewOptions{
-		PR:          pr,
-		Reviewer:    f.Reviewer,
-		States:      f.effectiveStates(),
-		Unresolved:  f.Unresolved,
-		NotOutdated: f.NotOutdated,
-		Tail:        f.Tail,
-		IncludeIDs:  f.IncludeIDs,
-	}
-}
-
-func (f viewFilters) summary() string {
-	var parts []string
-	if f.Reviewer != "" {
-		parts = append(parts, "reviewer="+f.Reviewer)
-	}
-	if f.States != "" {
-		parts = append(parts, "states="+f.States)
-	}
-	if f.Unresolved {
-		parts = append(parts, "unresolved")
-	}
-	if f.NotOutdated {
-		parts = append(parts, "not_outdated")
-	}
-	if f.Tail > 0 {
-		parts = append(parts, "tail="+strconv.Itoa(f.Tail))
-	}
-	if f.IncludeIDs {
-		parts = append(parts, "comment_ids")
-	}
-	if len(parts) == 0 {
-		return "completed reviews"
-	}
-	return strings.Join(parts, " ")
-}
+const (
+	completedStates       = "APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED"
+	reviewRequestedSearch = "review-requested:@me"
+	myPRsSearch           = "author:@me"
+)
 
 type fieldKind int
 
@@ -245,8 +188,6 @@ type model struct {
 	splitCursor    int
 	diffSide       int // 0 = LEFT, 1 = RIGHT in split mode
 	flat           []flatComment
-	expanded       map[string]bool
-	commentCursor  int
 	threads        []ThreadSummary
 	reviews        []coreReview
 	checks         []Check
@@ -257,11 +198,8 @@ type model struct {
 	reviewComments []PostedComment
 	issueComments  []PostedComment
 	media          []mediaItem
-	threadCursor   int
-	threadsMine    bool
 	detailViewport viewport.Model
 	detailLines    []int
-	filters        viewFilters
 
 	pendingReviewID string
 	commit          string
@@ -269,9 +207,10 @@ type model struct {
 	quitAfterSubmit bool
 	launchedWithPR  bool
 
-	form    formState
-	confirm confirmState
-	help    bool
+	form       formState
+	confirm    confirmState
+	help       bool
+	helpScroll int
 
 	lastClickRow int
 	lastClickAt  time.Time
@@ -317,7 +256,6 @@ func newModel(r ghRunner, initialPR int) model {
 		status:             "Starting…",
 		launchedWithPR:     initialPR > 0,
 		prStateIdx:         stateIdx,
-		expanded:           make(map[string]bool),
 		threadCommentCache: make(map[string][]ThreadReply),
 		spinner:            spinner.New(),
 		pendingReviewID:    "",
@@ -401,8 +339,7 @@ func (m model) loadDetail() tea.Cmd {
 	}
 	r := m.r
 	pr := m.selectedPR.Number
-	opts := m.filters.options(pr)
-	mine := m.threadsMine
+	opts := ReviewViewOptions{PR: pr, States: completedStates}
 	return func() tea.Msg {
 		var (
 			overview       PR
@@ -438,7 +375,7 @@ func (m model) loadDetail() tea.Cmd {
 		}
 		load(func() { overview, oerr = r.prOverview(pr) })
 		load(func() { report, rerr = r.reviewView(opts) })
-		load(func() { threads, terr = r.threadsList(pr, opts.Unresolved, mine) })
+		load(func() { threads, terr = r.threadsList(pr, false, false) })
 		load(func() { reviews, verr = r.prReviews(pr) })
 		load(func() { checks, cerr = r.prChecks(pr) })
 		load(func() { timeline, terr2 = r.prTimeline(pr) })
@@ -674,7 +611,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if wasSyncing && m.err == nil {
 			m.status = "✓ Comments synced"
 		} else if m.err == nil && m.selectedPR != nil {
-			m.status = fmt.Sprintf("PR #%d loaded • %s", m.selectedPR.Number, m.filters.summary())
+			m.status = fmt.Sprintf("PR #%d loaded", m.selectedPR.Number)
 		}
 		m.rebuild()
 		if urls := m.mediaCandidatesToLoad(); len(urls) > 0 {
@@ -855,8 +792,35 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleKey(msg)
 	case tea.MouseMsg:
 		return m.handleMouse(msg)
+	default:
+		// Bubbles inputs return a private message after reading the clipboard
+		// for Ctrl+V. Forward unhandled messages to the focused field so pasted
+		// text actually lands in comments, PR links and repo inputs.
+		return m.forwardToInput(msg)
 	}
-	return m, nil
+}
+
+// forwardToInput gives component-internal messages (notably the result of a
+// clipboard paste) to the input that is currently accepting text.
+func (m model) forwardToInput(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.form.kind == formNone && !m.filtering {
+		return m, nil
+	}
+	var cmd tea.Cmd
+	if m.form.kind != formNone {
+		if m.form.focus >= 0 && m.form.focus < len(m.form.fields) {
+			f := &m.form.fields[m.form.focus]
+			switch f.kind {
+			case fieldArea:
+				f.area, cmd = f.area.Update(msg)
+			case fieldText:
+				f.text, cmd = f.text.Update(msg)
+			}
+		}
+	} else if m.filtering {
+		m.prFilter, cmd = m.prFilter.Update(msg)
+	}
+	return m, cmd
 }
 
 func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -882,9 +846,24 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if m.help {
-		if s == "esc" || s == "?" || s == "q" || s == "enter" {
+		switch commandKeyString(k) {
+		case "esc", "?", "q", "enter":
 			m.help = false
+			m.helpScroll = 0
+		case "down":
+			m.helpScroll++
+		case "up":
+			m.helpScroll--
+		case "pgdown", " ":
+			m.helpScroll += m.helpContentHeight()
+		case "pgup":
+			m.helpScroll -= m.helpContentHeight()
+		case "g", "home":
+			m.helpScroll = 0
+		case "G", "end":
+			m.helpScroll = m.helpMaxScroll()
 		}
+		m.helpScroll = clamp(m.helpScroll, 0, m.helpMaxScroll())
 		return m, nil
 	}
 
@@ -920,11 +899,6 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.openForm(formRepo)
 	case "ctrl+r":
 		return m.syncComments()
-	case "l":
-		if m.view == viewPR {
-			return m.backToPRList()
-		}
-		return m, nil
 	case "r", "f5":
 		return m.refresh()
 	}
@@ -955,7 +929,18 @@ func (m model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if m.help || m.form.kind != formNone || m.confirm.kind != confirmNone {
+	if m.help {
+		if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
+			if msg.Button == tea.MouseButtonWheelUp {
+				m.helpScroll -= 3
+			} else {
+				m.helpScroll += 3
+			}
+			m.helpScroll = clamp(m.helpScroll, 0, m.helpMaxScroll())
+		}
+		return m, nil
+	}
+	if m.form.kind != formNone || m.confirm.kind != confirmNone {
 		return m, nil
 	}
 
@@ -1034,7 +1019,6 @@ func (m model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	line := msg.Y - top + m.detailViewport.YOffset
 	switch m.tab {
 	case tabDiff:
 		row, side, ok := m.diffRowFromMouse(msg)
@@ -1087,20 +1071,6 @@ func (m model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return nextModel, cmd
 		}
 		return m, nil
-	case tabThreads:
-		m.clearRange()
-		idx := line
-		if idx < 0 || idx >= len(m.threads) {
-			return m, nil
-		}
-		double := m.registerClick(200000 + idx)
-		if m.threadCursor != idx {
-			m.threadCursor = idx
-			m.ensureVisible()
-		}
-		if double {
-			return m.openForm(formReply)
-		}
 	}
 	return m, nil
 }
@@ -1314,8 +1284,6 @@ func (m model) openPRAt(pos int) (tea.Model, tea.Cmd) {
 	m.media = nil
 	m.view = viewPR
 	m.tab = tabOverview
-	m.commentCursor = 0
-	m.threadCursor = 0
 	m.clearSelection()
 	m.lastClickRow = -1
 	m.applySize()
@@ -1350,12 +1318,12 @@ func (m model) syncComments() (tea.Model, tea.Cmd) {
 
 func (m model) handlePRListKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
-	case "j", "down":
+	case "down":
 		if m.prCursor < len(m.visiblePRs)-1 {
 			m.prCursor++
 			m.rebuild()
 		}
-	case "k", "up":
+	case "up":
 		if m.prCursor > 0 {
 			m.prCursor--
 			m.rebuild()
@@ -1381,8 +1349,6 @@ func (m model) handlePRListKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.media = nil
 		m.view = viewPR
 		m.tab = tabOverview
-		m.commentCursor = 0
-		m.threadCursor = 0
 		m.clearRange()
 		m.applySize()
 		m.rebuild()
@@ -1390,14 +1356,36 @@ func (m model) handlePRListKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.err = nil
 		m.status = fmt.Sprintf("Opening PR #%d…", pr.Number)
 		return m, m.loadDetail()
-	case "s":
-		m.prStateIdx = (m.prStateIdx + 1) % len(prStates)
-		m.r.State = prStates[m.prStateIdx]
-		m.loading = true
-		m.status = "Listing " + m.r.State + " pull requests…"
-		return m, m.loadPRs()
+	case "a":
+		return m.setPRScope("all", "", "all PRs")
+	case "o":
+		return m.setPRScope("open", "", "open PRs")
+	case "m":
+		return m.setPRScope("all", reviewRequestedSearch, "my reviews")
+	case "y":
+		return m.setPRScope("all", myPRsSearch, "my PRs")
+	case "p":
+		return m.openForm(formPRLink)
 	}
 	return m, nil
+}
+
+// setPRScope switches the PR list between all PRs, open PRs, my reviews, and
+// PRs authored by the current user.
+func (m model) setPRScope(state, search, label string) (tea.Model, tea.Cmd) {
+	for i, s := range prStates {
+		if s == state {
+			m.prStateIdx = i
+			break
+		}
+	}
+	m.r.State = state
+	m.r.Search = search
+	m.prCursor = 0
+	m.loading = true
+	m.err = nil
+	m.status = "Listing " + label + "…"
+	return m, m.loadPRs()
 }
 
 func (m model) handleDetailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -1418,8 +1406,6 @@ func (m model) handleDetailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.clearRange()
 		m.rebuild()
 		return m, nil
-	case "t":
-		return m.startPendingReview()
 	case "S":
 		return m.submitPendingReview()
 	}
@@ -1442,13 +1428,13 @@ func (m model) handleDiffKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.clearRange()
 		m.rebuild()
 		return m, nil
-	case "j", "down":
+	case "down":
 		if m.diffMode == diffSplit {
 			m.moveSplitCursor(1)
 		} else {
 			m.moveDiffCursor(1)
 		}
-	case "k", "up":
+	case "up":
 		if m.diffMode == diffSplit {
 			m.moveSplitCursor(-1)
 		} else {
@@ -1723,127 +1709,6 @@ func (m model) commentOnDiffLine() (tea.Model, tea.Cmd) {
 	return m.openForm(formAddComment)
 }
 
-func (m model) handleReviewKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch k.String() {
-	case "j", "down":
-		if m.commentCursor < len(m.flat)-1 {
-			m.commentCursor++
-			m.ensureVisible()
-		}
-	case "k", "up":
-		if m.commentCursor > 0 {
-			m.commentCursor--
-			m.ensureVisible()
-		}
-	case "g", "home":
-		m.commentCursor = 0
-		m.ensureVisible()
-	case "G", "end":
-		m.commentCursor = len(m.flat) - 1
-		m.ensureVisible()
-	case "enter":
-		if len(m.flat) > 0 {
-			id := m.flat[m.commentCursor].comment.ThreadID
-			m.expanded[id] = !m.expanded[id]
-			m.rebuild()
-		}
-	case "c":
-		return m.openForm(formAddComment)
-	case "e":
-		id := m.selectedThreadID()
-		if id == "" {
-			m.status = "No thread under cursor"
-			return m, nil
-		}
-		return m.openForm(formReply)
-	case "v", "u":
-		id := m.selectedThreadID()
-		if id == "" {
-			m.status = "No thread under cursor"
-			return m, nil
-		}
-		resolve := k.String() == "v"
-		verb := "resolve"
-		kind := confirmResolve
-		if !resolve {
-			verb = "unresolve"
-			kind = confirmUnresolve
-		}
-		m.confirm = confirmState{
-			kind:    kind,
-			title:   strings.ToUpper(verb) + " thread?",
-			message: id + "\n" + m.selectedThreadLabel(),
-			payload: map[string]string{"threadID": id, "verb": verb},
-		}
-		return m, nil
-	}
-	return m, nil
-}
-
-func (m model) handleThreadsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch k.String() {
-	case "j", "down":
-		if m.threadCursor < len(m.threads)-1 {
-			m.threadCursor++
-			m.ensureVisible()
-		}
-	case "k", "up":
-		if m.threadCursor > 0 {
-			m.threadCursor--
-			m.ensureVisible()
-		}
-	case "g", "home":
-		m.threadCursor = 0
-		m.ensureVisible()
-	case "G", "end":
-		m.threadCursor = len(m.threads) - 1
-		m.ensureVisible()
-	case "m":
-		m.threadsMine = !m.threadsMine
-		m.loading = true
-		return m, m.loadDetail()
-	case "e":
-		if m.selectedThreadID() == "" {
-			m.status = "No thread under cursor"
-			return m, nil
-		}
-		return m.openForm(formReply)
-	case "v", "u":
-		id := m.selectedThreadID()
-		if id == "" {
-			m.status = "No thread under cursor"
-			return m, nil
-		}
-		resolve := k.String() == "v"
-		verb := "resolve"
-		kind := confirmResolve
-		if !resolve {
-			verb = "unresolve"
-			kind = confirmUnresolve
-		}
-		m.confirm = confirmState{
-			kind:    kind,
-			title:   strings.ToUpper(verb) + " thread?",
-			message: id + "\n" + m.selectedThreadLabel(),
-			payload: map[string]string{"threadID": id, "verb": verb},
-		}
-		return m, nil
-	}
-	return m, nil
-}
-
-func (m model) startPendingReview() (tea.Model, tea.Cmd) {
-	r := m.r
-	pr := 0
-	if m.selectedPR != nil {
-		pr = m.selectedPR.Number
-	}
-	commit := m.commit
-	m.loading = true
-	m.status = "Finding pending review…"
-	return m, m.runAction("Prepare review", func() (string, error) { return r.prepareReview(pr, commit) })
-}
-
 func (m model) submitPendingReview() (tea.Model, tea.Cmd) {
 	if m.pendingReviewID == "" {
 		m.status = "No pending review — press t to start one"
@@ -1933,24 +1798,14 @@ func (m model) finishSubmit() (tea.Model, tea.Cmd) {
 }
 
 func (m model) selectedThreadID() string {
-	if m.tab == tabThreads && m.threadCursor < len(m.threads) {
-		return m.threads[m.threadCursor].ThreadID
-	}
-	if m.commentView.threadID != "" {
-		return m.commentView.threadID
-	}
-	return ""
+	return m.commentView.threadID
 }
 
 func (m model) selectedThreadLabel() string {
-	if m.tab == tabThreads && m.threadCursor < len(m.threads) {
-		t := m.threads[m.threadCursor]
-		return lineLabel(t.Path, t.Line)
+	if m.commentView.path == "" {
+		return ""
 	}
-	if m.commentView.path != "" {
-		return lineLabel(m.commentView.path, &m.commentView.line)
-	}
-	return ""
+	return lineLabel(m.commentView.path, &m.commentView.line)
 }
 
 // ---------- confirmations ----------
@@ -1958,11 +1813,11 @@ func (m model) selectedThreadLabel() string {
 func (m model) handleConfirmKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.confirm.kind == confirmQuit {
 		switch k.String() {
-		case "1":
+		case "c":
 			return m.beginQuitSubmit("COMMENT")
-		case "2":
+		case "a":
 			return m.beginQuitSubmit("APPROVE")
-		case "3":
+		case "r":
 			return m.beginQuitSubmit("REQUEST_CHANGES")
 		case "l":
 			return m.backToPRList()
@@ -1996,14 +1851,6 @@ func (m model) handleConfirmKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.runAction("Submit review", func() (string, error) {
 				return r.submitReview(SubmitOptions{PR: pr, ReviewID: reviewID, Event: event, Body: body})
 			})
-		case confirmResolve, confirmUnresolve:
-			m.loading = true
-			verb := payload["verb"]
-			m.status = strings.Title(verb) + " thread…"
-			id := payload["threadID"]
-			return m, m.runAction(strings.Title(verb)+" thread", func() (string, error) {
-				return r.resolveThread(pr, id, kind == confirmResolve)
-			})
 		}
 	case "n", "esc", "q":
 		m.confirm = confirmState{kind: confirmNone}
@@ -2015,7 +1862,7 @@ func (m model) handleConfirmKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 // ---------- filter input ----------
 
 func (m model) handleFilterKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch k.String() {
+	switch commandKeyString(k) {
 	case "enter":
 		m.filtering = false
 		m.prFilter.Blur()
@@ -2134,14 +1981,6 @@ func (m model) openForm(kind formKind) (model, tea.Cmd) {
 	switch kind {
 	case formRepo:
 		fields = []formField{textField("Repository (owner/repo)", m.r.Repo, "owner/repo")}
-	case formFilter:
-		fields = []formField{
-			textField("Reviewer login", m.filters.Reviewer, "octocat"),
-			textField("States (comma list)", m.filters.effectiveStates(), completedStates),
-			textField("Tail replies (0 = all)", strconv.Itoa(m.filters.Tail), "0"),
-		}
-	case formStart:
-		fields = []formField{textField("Commit SHA (optional)", m.commit, "leave blank for PR head")}
 	case formAddComment:
 		path, lineText, side, startText := "", "", "RIGHT", ""
 		if m.tab == tabDiff {
@@ -2167,24 +2006,16 @@ func (m model) openForm(kind formKind) (model, tea.Cmd) {
 			textField("Start line (optional)", startText, ""),
 			choiceField("Start side", []string{"RIGHT", "LEFT"}, side),
 		}
-	case formSubmit:
-		fields = []formField{
-			hiddenField("Pending review ID", m.pendingReviewID),
-			choiceField("Event", []string{"COMMENT", "APPROVE", "REQUEST_CHANGES"}, "COMMENT"),
-			areaField("Review body", "", "Summary of the review", w),
-		}
 	case formReply:
 		fields = []formField{
 			hiddenField("Thread ID", m.selectedThreadID()),
 			areaField("Reply body", "", "Addressed in commit abc123", w),
 			hiddenField("Pending review ID", m.pendingReviewID),
 		}
-	case formReviewID:
-		fields = []formField{hiddenField("Pending review ID", m.pendingReviewID)}
-	case formCommit:
-		fields = []formField{textField("Commit SHA", m.commit, "abc123")}
-	case formThreadID:
-		fields = []formField{hiddenField("Thread ID", m.selectedThreadID())}
+	case formPRLink:
+		fields = []formField{
+			textField("PR number or URL", "", "42 or https://github.com/owner/repo/pull/42"),
+		}
 	}
 	next, cmd := m.newForm(kind, formTitle(kind), fields)
 	if kind == formAddComment {
@@ -2202,36 +2033,41 @@ func formTitle(kind formKind) string {
 	switch kind {
 	case formRepo:
 		return "Change repository"
-	case formFilter:
-		return "Review view filters"
-	case formStart:
-		return "Start pending review"
 	case formAddComment:
 		return "Add inline comment"
-	case formSubmit:
-		return "Submit review"
 	case formReply:
 		return "Reply to thread"
-	case formReviewID:
-		return "Set pending review"
-	case formCommit:
-		return "Set review commit"
-	case formThreadID:
-		return "Set thread"
+	case formPRLink:
+		return "Open pull request"
 	}
 	return ""
 }
 
+// commandKeyString returns the key name for shortcut matching. Multi-rune
+// messages are pasted text, not commands, even when a terminal omits Bubble
+// Tea's bracketed-paste flag.
+func commandKeyString(k tea.KeyMsg) string {
+	if k.Type == tea.KeyRunes && len(k.Runes) > 1 {
+		return ""
+	}
+	return k.String()
+}
+
+// simpleConfirmForm kinds accept only enter and esc, like the PR open modal.
+func simpleConfirmForm(kind formKind) bool {
+	return kind == formRepo || kind == formPRLink
+}
+
 func (m model) handleFormKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	s := k.String()
+	s := commandKeyString(k)
 	switch s {
 	case "esc":
 		m.form = formState{kind: formNone}
 		m.status = "Cancelled"
 		return m, nil
 	case "tab", "shift+tab":
-		if m.form.kind == formAddComment {
-			return m, nil // simple comment box: only the body is editable
+		if m.form.kind == formAddComment || simpleConfirmForm(m.form.kind) {
+			return m, nil // no field switching in these forms
 		}
 		delta := 1
 		if s == "shift+tab" {
@@ -2239,6 +2075,9 @@ func (m model) handleFormKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.focusField(nextVisibleField(m.form.fields, m.form.focus, delta))
 	case "ctrl+s":
+		if simpleConfirmForm(m.form.kind) {
+			return m, nil // these forms only submit with enter
+		}
 		return m.submitForm()
 	case "enter":
 		f := &m.form.fields[m.form.focus]
@@ -2296,26 +2135,6 @@ func (m model) submitForm() (model, tea.Cmd) {
 		m.status = "Using " + repo
 		return m, m.loadPRs()
 
-	case formFilter:
-		m.filters.Reviewer = strings.TrimSpace(vals["0"])
-		m.filters.States = strings.TrimSpace(vals["1"])
-		if n, err := strconv.Atoi(strings.TrimSpace(vals["2"])); err == nil && n >= 0 {
-			m.filters.Tail = n
-		}
-		m.form = formState{kind: formNone}
-		m.loading = true
-		m.status = "Applying filters: " + m.filters.summary()
-		return m, m.loadDetail()
-
-	case formStart:
-		m.commit = strings.TrimSpace(vals["0"])
-		commit := m.commit
-		m.form = formState{kind: formNone}
-		m.loading = true
-		return m, m.runAction("Prepare review", func() (string, error) {
-			return m.r.prepareReview(m.prNumber(), commit)
-		})
-
 	case formAddComment:
 		m.pendingReviewID = strings.TrimSpace(vals["0"])
 		opts := AddCommentOptions{
@@ -2336,22 +2155,6 @@ func (m model) submitForm() (model, tea.Cmd) {
 		m.loading = true
 		return m, m.runAction("Add comment", func() (string, error) { return m.r.addComment(opts) })
 
-	case formSubmit:
-		m.pendingReviewID = strings.TrimSpace(vals["0"])
-		opts := SubmitOptions{PR: m.prNumber(), ReviewID: m.pendingReviewID, Event: vals["1"], Body: vals["2"]}
-		m.form = formState{kind: formNone}
-		if opts.ReviewID == "" {
-			m.status = "A pending review is required"
-			return m, nil
-		}
-		m.confirm = confirmState{
-			kind:    confirmSubmit,
-			title:   "Submit review?",
-			message: "This posts the review to GitHub.\nEvent: " + opts.Event,
-			payload: map[string]string{"reviewID": opts.ReviewID, "event": opts.Event, "body": opts.Body},
-		}
-		return m, nil
-
 	case formReply:
 		opts := ReplyOptions{
 			PR:       m.prNumber(),
@@ -2367,21 +2170,57 @@ func (m model) submitForm() (model, tea.Cmd) {
 		m.loading = true
 		return m, m.runAction("Reply", func() (string, error) { return m.r.reply(opts) })
 
-	case formReviewID:
-		m.pendingReviewID = strings.TrimSpace(vals["0"])
+	case formPRLink:
+		repo, pr, ok := parsePRInput(strings.TrimSpace(vals["0"]))
+		if !ok {
+			m.status = "Enter a PR number or GitHub PR URL"
+			return m, nil
+		}
+		if repo != "" {
+			m.r.Repo = repo
+		}
+		if m.r.Repo == "" {
+			m.status = "No repository — press R to set owner/repo"
+			return m, nil
+		}
 		m.form = formState{kind: formNone}
-		m.status = "Pending review updated"
-
-	case formCommit:
-		m.commit = strings.TrimSpace(vals["0"])
-		m.form = formState{kind: formNone}
-		m.status = "Commit: " + m.commit
-
-	case formThreadID:
-		m.form = formState{kind: formNone}
-		m.status = "Thread selected"
+		selected := PR{Number: pr}
+		m.selectedPR = &selected
+		m.media = nil
+		m.view = viewPR
+		m.tab = tabOverview
+		m.clearRange()
+		m.applySize()
+		m.rebuild()
+		m.loading = true
+		m.err = nil
+		m.status = fmt.Sprintf("Opening PR #%d…", pr)
+		if repo != "" {
+			m.status += " in " + repo
+		}
+		return m, m.loadDetail()
 	}
 	return m, nil
+}
+
+// parsePRInput accepts a bare PR number or a GitHub PR URL entered in the
+// "Open pull request" form. A URL also supplies the repository.
+func parsePRInput(arg string) (repo string, pr int, ok bool) {
+	if n, err := strconv.Atoi(strings.TrimSpace(arg)); err == nil && n > 0 {
+		return "", n, true
+	}
+	u, err := url.Parse(strings.TrimSpace(arg))
+	if err != nil || u.Host == "" {
+		return "", 0, false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) >= 4 && parts[2] == "pull" {
+		n, err := strconv.Atoi(parts[3])
+		if err == nil && n > 0 {
+			return parts[0] + "/" + parts[1], n, true
+		}
+	}
+	return "", 0, false
 }
 
 func (m model) prNumber() int {
@@ -2441,8 +2280,6 @@ func (m *model) rebuild() {
 	m.detailLines = detailLines
 
 	m.prCursor = clamp(m.prCursor, 0, max(0, len(m.visiblePRs)-1))
-	m.commentCursor = clamp(m.commentCursor, 0, max(0, len(m.flat)-1))
-	m.threadCursor = clamp(m.threadCursor, 0, max(0, len(m.threads)-1))
 	m.ensureVisible()
 }
 
@@ -2469,8 +2306,6 @@ func (m *model) ensureVisible() {
 	switch m.tab {
 	case tabDiff:
 		m.scrollTo(&m.detailViewport, m.diffRowScreens, m.diffCursorOrSplitCursor())
-	case tabThreads:
-		m.scrollTo(&m.detailViewport, m.detailLines, m.threadCursor)
 	}
 }
 
@@ -2502,7 +2337,7 @@ func (m *model) prListContent() (string, []int) {
 		if m.loading && len(m.prs) == 0 {
 			b.WriteString(hintStyle.Render("Loading pull requests…"))
 		} else {
-			b.WriteString(hintStyle.Render("No pull requests found. Press R to change repository or s to change state."))
+			b.WriteString(hintStyle.Render("No pull requests found."))
 		}
 		return b.String(), lines
 	}
@@ -2539,8 +2374,6 @@ func (m *model) detailContent() (string, []int) {
 		return content, nil
 	case tabDiff:
 		return m.wrappedDiffContent(), nil
-	case tabThreads:
-		return m.threadsContent()
 	}
 	return "", nil
 }
@@ -3043,46 +2876,6 @@ func signTextStyle(text, sign string) string {
 	}
 }
 
-func (m *model) reviewContent() (string, []int) {
-	var b strings.Builder
-	var lines []int
-	if len(m.flat) == 0 {
-		b.WriteString(hintStyle.Render("No inline comments. Press f for filters, c to add one, or 2 for the diff / 3 for threads."))
-		return b.String(), lines
-	}
-	for i, item := range m.flat {
-		c := item.comment
-		lines = append(lines, strings.Count(b.String(), "\n"))
-		mark := plainMark
-		if i == m.commentCursor {
-			mark = selectedMark
-		}
-		status := badgeUnresolved
-		if c.IsResolved {
-			status = badgeResolved
-		}
-		outdated := ""
-		if c.IsOutdated {
-			outdated = " " + badgeOutdated
-		}
-		head := fmt.Sprintf("%s %s %s %s%s", mark, status, titleStyle.Render(lineLabel(c.Path, c.Line)), outdated, subStyle.Render("by "+c.AuthorLogin))
-		b.WriteString(head + "\n")
-		b.WriteString(subStyle.Render("      "+shortTime(c.CreatedAt)) + "\n")
-		b.WriteString(indentLines(wrapText(c.Body, m.detailViewport.Width-10), "      ", m.detailViewport.Width-10))
-
-		if m.expanded[c.ThreadID] {
-			for _, reply := range c.ThreadComments {
-				b.WriteString("      " + keyStyle.Render("↳ "+reply.Login()) + subStyle.Render(" "+shortTime(reply.CreatedAt)) + "\n")
-				b.WriteString(indentLines(wrapText(reply.Body, m.detailViewport.Width-14), "        ", m.detailViewport.Width-14))
-			}
-		} else if len(c.ThreadComments) > 0 {
-			b.WriteString(subStyle.Render(fmt.Sprintf("      %d reply/replies — enter to expand\n", len(c.ThreadComments))))
-		}
-		b.WriteString("\n")
-	}
-	return b.String(), lines
-}
-
 func checkIcon(bucket, state string) string {
 	v := strings.ToLower(strings.TrimSpace(bucket) + " " + strings.TrimSpace(state))
 	switch {
@@ -3182,7 +2975,7 @@ func (m *model) overviewContentWithRegions() (string, []mediaRegion) {
 	if pr.IsDraft {
 		title += " " + badgeDraft
 	}
-	b.WriteString(titleStyle.Render(title) + "\n")
+	b.WriteString(keyStyle.Render(title) + "\n")
 	b.WriteString(subStyle.Render(fmt.Sprintf("%s  •  %s → %s  •  updated %s", stateBadge(pr.State), pr.Author.Login, pr.HeadRefName, shortTime(pr.UpdatedAt))) + "\n")
 	b.WriteString(subStyle.Render(pr.URL) + "\n")
 	head := pr.HeadRefOid
@@ -3420,35 +3213,6 @@ func (m *model) overviewContentWithRegions() (string, []mediaRegion) {
 	return b.String(), regions
 }
 
-func (m *model) threadsContent() (string, []int) {
-	var b strings.Builder
-	var lines []int
-	if len(m.threads) == 0 {
-		b.WriteString(hintStyle.Render("No threads. Press m to include threads from all reviewers."))
-		return b.String(), lines
-	}
-	for i, t := range m.threads {
-		lines = append(lines, strings.Count(b.String(), "\n"))
-		mark := plainMark
-		if i == m.threadCursor {
-			mark = selectedMark
-		}
-		status := badgeUnresolved
-		if t.IsResolved {
-			status = badgeResolved
-			if t.ResolvedBy != "" {
-				status += " " + subStyle.Render("by "+t.ResolvedBy)
-			}
-		}
-		outdated := ""
-		if t.IsOutdated {
-			outdated = " " + badgeOutdated
-		}
-		b.WriteString(fmt.Sprintf("%s %s %s%s %s\n", mark, status, titleStyle.Render(lineLabel(t.Path, t.Line)), outdated, subStyle.Render(shortTime(t.UpdatedAt))))
-	}
-	return b.String(), lines
-}
-
 func shortTime(s string) string {
 	if s == "" {
 		return "—"
@@ -3570,11 +3334,11 @@ func (m model) renderFooter() string {
 	}
 	var keys string
 	if m.view == viewPRs {
-		keys = "j/k move • enter open • / filter • s state • R repo • r refresh • ? help • q quit"
+		keys = "↑/↓ move • enter open • a all PRs • o open PRs • m my reviews • y my PRs • p PR link • / filter • R repo • r refresh • ? help • q quit"
 	} else if m.tab == tabOverview {
-		keys = "1 overview • 2 diff • q " + m.quitHint() + " • ctrl+r sync • w browser • l list"
+		keys = "1 overview • 2 diff • ctrl+r sync • w browser • q " + m.quitHint()
 	} else {
-		keys = "j/k select • drag/shift-click range • enter/c comment • click 🗨 view • s split/unified • t start • q " + m.quitHint() + " • ctrl+r sync • w browser • l list"
+		keys = "↑/↓ select • drag/shift-click range • enter/c comment • click 🗨 view • s split/unified • ctrl+r sync • w browser • q " + m.quitHint()
 	}
 	return status + "\n" + hintStyle.Render(keys)
 }
@@ -3663,7 +3427,7 @@ func (m model) renderCommentViewWithRegions() (string, []mediaRegion) {
 		regions = append(regions, m.writeMediaPreviews(&b, c.Body, width)...)
 	}
 	b.WriteString(syncButtonStyle.Render("[ Reply ]") + " " + hintStyle.Render("(or press r)") + "\n")
-	b.WriteString(hintStyle.Render("click links to open • click or esc/enter to close"))
+	b.WriteString(hintStyle.Render("click or esc/enter to close"))
 	width := m.width - 4
 	if width < 30 {
 		width = 30
@@ -3765,7 +3529,15 @@ func (m model) renderForm() string {
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString(hintStyle.Render("tab/shift+tab: switch • ←/→: choice • enter: next/submit • ctrl+s: submit • esc: cancel"))
+	hint := "tab/shift+tab: switch • ←/→: choice • enter: next/submit • ctrl+s: submit • esc: cancel"
+	if simpleConfirmForm(m.form.kind) {
+		action := "apply"
+		if m.form.kind == formPRLink {
+			action = "open"
+		}
+		hint = "enter: " + action + " • esc: cancel"
+	}
+	b.WriteString(hintStyle.Render(hint))
 	return modalStyle.Render(b.String())
 }
 
@@ -3782,34 +3554,112 @@ func (m model) renderConfirm() string {
 	b.WriteString(titleStyle.Render(m.confirm.title) + "\n\n")
 	b.WriteString(m.confirm.message + "\n\n")
 	if m.confirm.kind == confirmQuit {
-		b.WriteString(keyStyle.Render("  1") + "  Comment\n")
-		b.WriteString(keyStyle.Render("  2") + "  Approve\n")
-		b.WriteString(keyStyle.Render("  3") + "  Request changes\n\n")
-		b.WriteString(hintStyle.Render("1/2/3: submit • l: back without review • q: cancel"))
+		b.WriteString(keyStyle.Render("  c") + "  Comment\n")
+		b.WriteString(keyStyle.Render("  a") + "  Approve\n")
+		b.WriteString(keyStyle.Render("  r") + "  Request changes\n\n")
+		b.WriteString(hintStyle.Render("c/a/r: submit • l: back without review • q: cancel"))
 		return modalStyle.Render(b.String())
 	}
 	b.WriteString(hintStyle.Render("y/enter: confirm • n/esc: cancel"))
 	return modalStyle.Render(b.String())
 }
 
-func (m model) renderHelp() string {
+// helpLines returns the aligned, unboxed help text. Keeping it as a slice
+// makes the help window scrollable without reflowing the key columns.
+func (m model) helpLines() []string {
 	var b strings.Builder
+	entry := func(key, desc string) string {
+		pad := 14 - lipgloss.Width(key)
+		if pad < 1 {
+			pad = 1
+		}
+		return "  " + key + strings.Repeat(" ", pad) + desc
+	}
+	section := func(name string) {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(keyStyle.Render(name) + "\n")
+	}
+	line := func(key, desc string) {
+		b.WriteString(entry(key, desc) + "\n")
+	}
+
 	b.WriteString(titleStyle.Render("Keyboard reference") + "\n\n")
-	b.WriteString(keyStyle.Render("Global") + "\n")
-	b.WriteString("  q           quit (PR detail: choose review event, then " + m.quitHint() + ")\n  ?           help\n  r / F5      refresh\n  ctrl+r      sync comments\n  R           change repository\n\n")
-	b.WriteString(keyStyle.Render("Pull requests") + "\n")
-	b.WriteString("  j/k, ↑/↓   move\n  g / G      first / last\n  enter      open PR\n  /          filter\n  s          cycle open/closed/all\n\n")
-	b.WriteString(keyStyle.Render("PR detail tabs") + "\n")
-	b.WriteString("  1/2        overview / diff\n  tab        next tab\n\n")
-	b.WriteString(keyStyle.Render("Overview") + "\n")
-	b.WriteString("  PR title, author, branch, state, and description from GitHub\n\n")
-	b.WriteString(keyStyle.Render("Diff") + "\n")
-	b.WriteString("  j/k        next / previous commentable line\n  enter / c  inline comment on selected line(s)\n  s          toggle unified / split view\n  g / G      first / last line\n  ctrl+f/b   page down / up\n  mouse      click to select, drag/shift-click a range, double-click to comment\n  🗨 click   view existing comment on that line\n  wheel      scroll the diff (long lines wrap to window width)\n  w          open PR in browser\n\n")
-	b.WriteString(keyStyle.Render("Comment box") + "\n")
-	b.WriteString("  click 🗨   open comments for a diff line\n  [ Reply ] / r  reply to that thread\n  esc / enter    close\n\n")
-	b.WriteString(keyStyle.Render("Review controls") + "\n")
-	b.WriteString("  t          start / resume pending review\n  q          submit COMMENT / APPROVE / REQUEST_CHANGES, then " + m.quitHint() + "\n  l          back to PR list without reviewing\n  S          submit COMMENT review without quitting\n  ctrl+r     sync comments from GitHub\n\n")
-	b.WriteString(hintStyle.Render("Press ? or esc to close"))
+	section("Global")
+	line("q", "quit (PR detail: choose review event, then "+m.quitHint()+")")
+	line("?", "help")
+	line("r", "refresh")
+	line("ctrl+r", "sync comments")
+	line("R", "change repository")
+
+	section("Pull requests")
+	line("↑/↓", "move")
+	line("g / G", "first / last")
+	line("enter", "open PR")
+	line("/", "filter by title, number, author or branch")
+	line("a", "all PRs")
+	line("o", "open PRs")
+	line("m", "all my reviews (review requested from me)")
+	line("y", "my PRs (created by me)")
+	line("p", "open a PR by number or URL")
+
+	section("PR detail tabs")
+	line("1 / 2", "overview / diff")
+	line("tab", "next tab")
+
+	section("Overview")
+	b.WriteString("  " + hintStyle.Render("PR title, author, branch, state, and description from GitHub") + "\n")
+
+	section("Diff")
+	line("↑/↓", "next / previous commentable line")
+	line("enter / c", "inline comment on selected line(s)")
+	line("s", "toggle unified / split view")
+	line("g / G", "first / last line")
+	line("ctrl+f / b", "page down / up")
+	line("mouse", "click to select, drag/shift-click a range, double-click to comment")
+	line("click 🗨", "view existing comment on that line")
+	line("wheel", "scroll the diff (long lines wrap to window width)")
+	line("w", "open PR in browser")
+
+	section("Comment box")
+	line("click 🗨", "open comments for a diff line")
+	line("[ Reply ] / r", "reply to that thread")
+	line("esc / enter", "close")
+
+	section("Review controls")
+	line("S", "submit COMMENT review without quitting")
+	line("ctrl+r", "sync comments from GitHub")
+	line("q", "submit COMMENT / APPROVE / REQUEST CHANGES, then "+m.quitHint())
+	b.WriteString("  " + hintStyle.Render("q modal: c/a/r submit • l back without review • q cancel") + "\n")
+
+	return strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
+}
+
+func (m model) helpContentHeight() int {
+	h := m.height - 6 // border, padding and the hint row
+	if h < 4 {
+		h = 4
+	}
+	return h
+}
+
+func (m model) helpMaxScroll() int {
+	return max(0, len(m.helpLines())-m.helpContentHeight())
+}
+
+func (m model) renderHelp() string {
+	lines := m.helpLines()
+	height := m.helpContentHeight()
+	start := clamp(m.helpScroll, 0, max(0, len(lines)-height))
+	end := start + height
+	if end > len(lines) {
+		end = len(lines)
+	}
+	var b strings.Builder
+	b.WriteString(strings.Join(lines[start:end], "\n"))
+	b.WriteString("\n\n")
+	b.WriteString(hintStyle.Render("↑/↓/wheel: scroll • pgup/pgdown: page • g/G: top/bottom • ?/esc: close"))
 	return modalStyle.Render(b.String())
 }
 

@@ -139,13 +139,6 @@ func TestRunnerBuildsCommands(t *testing.T) {
 	if _, err := r.reply(ReplyOptions{PR: 42, ThreadID: "PRRT_1", ReviewID: "PRR_2", Body: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.resolveThread(42, "PRRT_1", true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.resolveThread(42, "PRRT_1", false); err != nil {
-		t.Fatal(err)
-	}
-
 	got := readLog(t, log)
 	wants := []string{
 		"repo view --json nameWithOwner",
@@ -166,8 +159,6 @@ func TestRunnerBuildsCommands(t *testing.T) {
 		"pr-review review --add-comment -R acme/widgets --pr 42 --review-id PRR_2 --path main.go --line 12 --body nit --side RIGHT --start-line 10 --start-side RIGHT",
 		"pr-review review --submit -R acme/widgets --pr 42 --review-id PRR_2 --event APPROVE --body lgtm",
 		"pr-review comments reply -R acme/widgets --pr 42 --thread-id PRRT_1 --body done --review-id PRR_2",
-		"pr-review threads resolve -R acme/widgets --pr 42 --thread-id PRRT_1",
-		"pr-review threads unresolve -R acme/widgets --pr 42 --thread-id PRRT_1",
 	}
 	for _, want := range wants {
 		if !strings.Contains(got, want+"\n") {
@@ -263,9 +254,8 @@ func TestOverviewShowsFullGitHubData(t *testing.T) {
 }
 
 func TestDefaultStatesExcludePending(t *testing.T) {
-	opts := (viewFilters{}).options(42)
-	if opts.States != "APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED" {
-		t.Fatalf("default states = %q", opts.States)
+	if completedStates != "APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED" {
+		t.Fatalf("default states = %q", completedStates)
 	}
 }
 
@@ -283,25 +273,6 @@ func TestPrepareReusesExistingPendingReview(t *testing.T) {
 	}
 }
 
-func TestParsePRArg(t *testing.T) {
-	cases := []struct {
-		arg      string
-		wantRepo string
-		wantPR   int
-		wantOK   bool
-	}{
-		{"42", "", 42, true},
-		{"https://github.com/acme/widgets/pull/7", "acme/widgets", 7, true},
-		{"nope", "", 0, false},
-	}
-	for _, tc := range cases {
-		repo, pr, ok := parsePRArg(tc.arg)
-		if repo != tc.wantRepo || pr != tc.wantPR || ok != tc.wantOK {
-			t.Errorf("parsePRArg(%q) = %q, %d, %v", tc.arg, repo, pr, ok)
-		}
-	}
-}
-
 func TestModelLoadsAndNavigates(t *testing.T) {
 	r, _ := fakeRunner(t)
 	m := newModel(r, 0)
@@ -311,7 +282,7 @@ func TestModelLoadsAndNavigates(t *testing.T) {
 	if len(m.visiblePRs) != 1 {
 		t.Fatalf("visiblePRs = %d", len(m.visiblePRs))
 	}
-	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyDown})
 	if m.prCursor != 0 {
 		t.Fatalf("cursor moved past single PR: %d", m.prCursor)
 	}
@@ -486,10 +457,8 @@ func TestIDsNeverRendered(t *testing.T) {
 	m.threads = []ThreadSummary{{ThreadID: "PRRT_SECRET", Path: "main.go", Line: &line}}
 	m.commentView = commentViewState{open: true, threadID: "PRRT_SECRET", comments: []ThreadReply{{Body: "nice"}}}
 
-	review, _ := m.reviewContent()
-	threads, _ := m.threadsContent()
-	views := []string{review, threads, m.renderCommentView()}
-	for _, kind := range []formKind{formAddComment, formSubmit, formReply} {
+	views := []string{m.renderCommentView()}
+	for _, kind := range []formKind{formAddComment, formReply} {
 		form, _ := m.openForm(kind)
 		views = append(views, form.renderForm())
 	}
@@ -567,9 +536,9 @@ func TestQuitOffersReviewEvents(t *testing.T) {
 		key   string
 		event string
 	}{
-		{"1", "COMMENT"},
-		{"2", "APPROVE"},
-		{"3", "REQUEST_CHANGES"},
+		{"c", "COMMENT"},
+		{"a", "APPROVE"},
+		{"r", "REQUEST_CHANGES"},
 	} {
 		t.Run(tc.event, func(t *testing.T) {
 			r, log := fakeRunner(t)
@@ -588,6 +557,9 @@ func TestQuitOffersReviewEvents(t *testing.T) {
 				if !strings.Contains(view, label) {
 					t.Fatalf("quit prompt missing %q: %q", label, view)
 				}
+			}
+			if !strings.Contains(view, "c/a/r: submit") {
+				t.Fatalf("quit prompt missing c/a/r hint: %q", view)
 			}
 
 			m, cmd = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tc.key)})
@@ -612,6 +584,23 @@ func TestQuitOffersReviewEvents(t *testing.T) {
 	}
 }
 
+func TestNumericKeysDoNothingInQuitPrompt(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 42)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.view = viewPR
+	m.selectedPR = &PR{Number: 42, Title: "Fix parser"}
+	m.pendingReviewID = "PRR_1"
+
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	for _, key := range []string{"1", "2", "3"} {
+		next, cmd := step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+		if cmd != nil || next.confirm.kind != confirmQuit || next.quitSubmitEvent != "" {
+			t.Fatalf("key %q should be a no-op in the quit prompt: confirm=%+v cmd=%v event=%q", key, next.confirm, cmd, next.quitSubmitEvent)
+		}
+	}
+}
+
 func TestReviewSubmitReturnsToPRListWithoutPRArgument(t *testing.T) {
 	r, log := fakeRunner(t)
 	m := newModel(r, 0)
@@ -621,7 +610,7 @@ func TestReviewSubmitReturnsToPRListWithoutPRArgument(t *testing.T) {
 	m.pendingReviewID = "PRR_1"
 
 	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
-	m, cmd := step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	m, cmd := step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
 	if cmd == nil {
 		t.Fatal("review event did not start a submit")
 	}
@@ -656,8 +645,8 @@ func TestReviewSubmitReturnsToPRListWithoutPRArgument(t *testing.T) {
 	}
 }
 
-func TestLKeyReturnsToPRListWithoutSubmitting(t *testing.T) {
-	r, log := fakeRunner(t)
+func TestLKeyIgnoredInPRDetail(t *testing.T) {
+	r, _ := fakeRunner(t)
 	m := newModel(r, 0)
 	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
 	m.view = viewPR
@@ -665,23 +654,15 @@ func TestLKeyReturnsToPRListWithoutSubmitting(t *testing.T) {
 	m.pendingReviewID = "PRR_1"
 
 	m, cmd := step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
-	if m.view != viewPRs || m.selectedPR != nil {
-		t.Fatalf("l from PR detail = view %v selected=%+v, want PR list", m.view, m.selectedPR)
+	if cmd != nil {
+		t.Fatalf("l from PR detail returned a command: %v", cmd)
 	}
-	if cmd == nil {
-		t.Fatal("l from direct PR did not load PR list")
-	}
-	if _, ok := cmd().(prsMsg); !ok {
-		t.Fatal("l did not start a PR list refresh")
-	}
-	if _, err := os.Stat(log); err == nil {
-		if got := readLog(t, log); strings.Contains(got, "review --submit") {
-			t.Fatalf("l submitted a review: %s", got)
-		}
+	if m.view != viewPR || m.selectedPR == nil || m.pendingReviewID != "PRR_1" {
+		t.Fatalf("l changed PR detail: view=%v selected=%+v review=%q", m.view, m.selectedPR, m.pendingReviewID)
 	}
 }
 
-func TestLKeyWorksFromQuitPrompt(t *testing.T) {
+func TestQuitPromptLReturnsToPRList(t *testing.T) {
 	r, log := fakeRunner(t)
 	m := newModel(r, 0)
 	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
@@ -690,6 +671,12 @@ func TestLKeyWorksFromQuitPrompt(t *testing.T) {
 	m.pendingReviewID = "PRR_1"
 
 	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	if m.confirm.kind != confirmQuit {
+		t.Fatalf("q did not open quit prompt: %v", m.confirm.kind)
+	}
+	if rendered := m.renderConfirm(); !strings.Contains(rendered, "l: back without review") {
+		t.Fatalf("quit prompt lost its l hint: %q", rendered)
+	}
 	m, cmd := step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
 	if m.view != viewPRs || m.selectedPR != nil || m.confirm.kind != confirmNone {
 		t.Fatalf("l from quit prompt = view %v selected=%+v confirm=%v, want PR list", m.view, m.selectedPR, m.confirm.kind)
@@ -700,10 +687,8 @@ func TestLKeyWorksFromQuitPrompt(t *testing.T) {
 	if _, ok := cmd().(prsMsg); !ok {
 		t.Fatal("l from quit prompt did not start a PR list refresh")
 	}
-	if _, err := os.Stat(log); err == nil {
-		if got := readLog(t, log); strings.Contains(got, "review --submit") {
-			t.Fatalf("l from quit prompt submitted a review: %s", got)
-		}
+	if got := readLog(t, log); strings.Contains(got, "review --submit") {
+		t.Fatalf("l submitted a review: %s", got)
 	}
 }
 
@@ -785,7 +770,7 @@ func TestOpeningPRFromListShowsLoadingPlaceholder(t *testing.T) {
 	}
 }
 
-func TestNoCommentSubmitIsIgnoredAndReturnsToPRList(t *testing.T) {
+func TestNoReviewCommentSubmitIsIgnoredAndReturnsToPRList(t *testing.T) {
 	r, log := fakeRunner(t)
 	script := filepath.Join(t.TempDir(), "gh-no-comment")
 	body := `#!/bin/sh
@@ -808,7 +793,7 @@ esac
 	m.pendingReviewID = "PRR_1"
 
 	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
-	m, cmd := step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	m, cmd := step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
 	if cmd == nil {
 		t.Fatal("review event did not start a submit")
 	}
@@ -858,21 +843,74 @@ func TestDiffHasNoSideKeys(t *testing.T) {
 	}
 }
 
-func TestFormTabOverChoiceDoesNotPanic(t *testing.T) {
+func TestFormTabWrapsOverHiddenField(t *testing.T) {
+	fields := []formField{
+		hiddenField("Pending review ID", "PRR_1"),
+		textField("File path", "", "main.go"),
+		choiceField("Diff side", []string{"RIGHT", "LEFT"}, "RIGHT"),
+	}
+	if got := nextVisibleField(fields, len(fields)-1, 1); got != 1 {
+		t.Fatalf("nextVisibleField wrapped to %d, want field 1", got)
+	}
+}
+
+func TestCtrlVPasteReachesFocusedFormField(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		kind  formKind
+		focus int
+	}{
+		{"repo", formRepo, 0},
+		{"PR link", formPRLink, 0},
+		{"comment body", formAddComment, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := fakeRunner(t)
+			m := newModel(r, 42)
+			m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+			m, _ = m.openForm(tc.kind)
+			if m.form.focus != tc.focus {
+				t.Fatalf("focus = %d, want %d", m.form.focus, tc.focus)
+			}
+			_, cmd := step(m, tea.KeyMsg{Type: tea.KeyCtrlV})
+			if cmd == nil {
+				t.Fatal("ctrl+v did not start a clipboard paste")
+			}
+		})
+	}
+}
+
+func TestBracketedPasteInsertsTextIntoForm(t *testing.T) {
 	r, _ := fakeRunner(t)
 	m := newModel(r, 42)
 	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
-	m, _ = m.openForm(formSubmit)
-	if m.form.focus != 1 {
-		t.Fatalf("initial focus = %d, want Event field", m.form.focus)
+	m, _ = m.openForm(formRepo)
+	m.form.fields[0].text.SetValue("")
+
+	text := "owner/other"
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune(text)})
+	if got := m.form.fields[0].value(); got != text {
+		t.Fatalf("pasted repo = %q, want %q", got, text)
 	}
-	m, _ = step(m, tea.KeyMsg{Type: tea.KeyTab})
-	if m.form.focus != 2 {
-		t.Fatalf("focus = %d", m.form.focus)
+	if m.form.kind != formRepo {
+		t.Fatalf("paste closed the form: %v", m.form.kind)
 	}
-	m, _ = step(m, tea.KeyMsg{Type: tea.KeyTab})
-	if m.form.focus != 1 {
-		t.Fatalf("focus = %d, want wrap past hidden ID", m.form.focus)
+}
+
+func TestPastedCommandWordIsTextInForm(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 42)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	m, _ = m.openForm(formRepo)
+	m.form.fields[0].text.SetValue("")
+
+	// Some terminals inject pasted text without Bubble Tea's Paste flag.
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("enter")})
+	if m.form.kind != formRepo {
+		t.Fatalf("pasted word closed the form: %v", m.form.kind)
+	}
+	if got := m.form.fields[0].value(); got != "enter" {
+		t.Fatalf("pasted word = %q, want %q", got, "enter")
 	}
 }
 
@@ -1199,5 +1237,297 @@ func TestRepeatedDiffClickKeepsClickedLine(t *testing.T) {
 	}
 	if m.detailViewport.YOffset != offset {
 		t.Fatalf("second click scrolled from %d to %d", offset, m.detailViewport.YOffset)
+	}
+}
+
+func TestLaunchListsReviewRequestedPRs(t *testing.T) {
+	r, log := fakeRunner(t)
+	r.State = "all"
+	r.Search = reviewRequestedSearch
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+
+	cmd := m.loadPRs()
+	if cmd == nil {
+		t.Fatal("launch did not queue a PR list load")
+	}
+	if _, ok := cmd().(prsMsg); !ok {
+		t.Fatal("PR list load returned an unexpected message")
+	}
+
+	want := "pr list --json number,title,body,author,state,url,isDraft,headRefName,baseRefName,updatedAt --limit 50 --state all --search review-requested:@me -R acme/widgets\n"
+	if got := readLog(t, log); !strings.Contains(got, want) {
+		t.Fatalf("review-requested list command missing:\nwant: %s\ngot:\n%s", want, got)
+	}
+}
+
+func TestPRListFooterNamesScopes(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	footer := m.renderFooter()
+	for _, want := range []string{"a all PRs", "o open PRs"} {
+		if !strings.Contains(footer, want) {
+			t.Fatalf("footer missing %q: %q", want, footer)
+		}
+	}
+}
+
+func TestPRDetailFooterOrder(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.view = viewPR
+	m.selectedPR = &PR{Number: 42}
+	for _, tab := range []tabKind{tabOverview, tabDiff} {
+		m.tab = tab
+		footer := ansiEscapeRE.ReplaceAllString(m.renderFooter(), "")
+		for _, unwanted := range []string{"l list", "t start"} {
+			if strings.Contains(footer, unwanted) {
+				t.Fatalf("tab %d footer still shows %q: %q", tab, unwanted, footer)
+			}
+		}
+		want := "w browser • q " + m.quitHint()
+		if !strings.Contains(footer, want) || !strings.HasSuffix(footer, "q "+m.quitHint()) {
+			t.Fatalf("tab %d footer should end with %q: %q", tab, want, footer)
+		}
+	}
+}
+
+func TestHelpScrollsAndAligns(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 12})
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	if !m.help {
+		t.Fatal("? did not open help")
+	}
+	before := m.renderHelp()
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyDown})
+	if m.helpScroll <= 0 {
+		t.Fatalf("down did not scroll help: scroll=%d max=%d", m.helpScroll, m.helpMaxScroll())
+	}
+	if m.renderHelp() == before {
+		t.Fatal("scrolling help did not change the rendered window")
+	}
+
+	quitCol, refreshCol := -1, -1
+	for _, line := range m.helpLines() {
+		plain := ansiEscapeRE.ReplaceAllString(line, "")
+		if strings.Contains(plain, "quit (PR detail") {
+			quitCol = strings.Index(plain, "quit")
+		}
+		if strings.Contains(plain, "refresh") {
+			refreshCol = strings.Index(plain, "refresh")
+		}
+	}
+	if quitCol < 0 || quitCol != refreshCol {
+		t.Fatalf("help columns are not aligned: quit=%d refresh=%d", quitCol, refreshCol)
+	}
+}
+
+func TestHelpOmitsRemovedShortcuts(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 60})
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	view := ansiEscapeRE.ReplaceAllString(m.renderHelp(), "")
+	for _, unwanted := range []string{"F5", "start / resume pending review", "back to PR list without reviewing"} {
+		if strings.Contains(view, unwanted) {
+			t.Fatalf("help still shows %q: %q", unwanted, view)
+		}
+	}
+	if !strings.Contains(view, "q modal: c/a/r submit • l back without review • q cancel") {
+		t.Fatalf("help should explain the q modal: %q", view)
+	}
+	if strings.Contains(view, "REQUEST_CHANGES") || !strings.Contains(view, "REQUEST CHANGES") {
+		t.Fatalf("help should spell out REQUEST CHANGES: %q", view)
+	}
+}
+
+func TestTKeyIgnoredInPRDetail(t *testing.T) {
+	r, log := fakeRunner(t)
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.view = viewPR
+	m.selectedPR = &PR{Number: 42}
+
+	m, cmd := step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
+	if cmd != nil {
+		t.Fatalf("t from PR detail returned a command: %v", cmd)
+	}
+	if _, err := os.Stat(log); err == nil {
+		if got := readLog(t, log); strings.Contains(got, "review --start") {
+			t.Fatalf("t started a pending review: %s", got)
+		}
+	}
+}
+
+func TestCommentViewHintOmitsLinkPrompt(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 42)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.commentView = commentViewState{
+		open:     true,
+		path:     "main.go",
+		line:     12,
+		threadID: "PRRT_1",
+		comments: []ThreadReply{{AuthorLogin: "alice", Body: "see https://example.com"}},
+	}
+	view := ansiEscapeRE.ReplaceAllString(m.renderCommentView(), "")
+	if strings.Contains(view, "click links to open") {
+		t.Fatalf("comment view bottom still prompts for links: %q", view)
+	}
+	if !strings.Contains(view, "click or esc/enter to close") {
+		t.Fatalf("comment view lost its close hint: %q", view)
+	}
+}
+
+func TestPRListScopeKeys(t *testing.T) {
+	cases := []struct {
+		key    string
+		state  string
+		search string
+		status string
+	}{
+		{"a", "all", "", "Listing all PRs…"},
+		{"o", "open", "", "Listing open PRs…"},
+		{"m", "all", reviewRequestedSearch, "Listing my reviews…"},
+		{"y", "all", myPRsSearch, "Listing my PRs…"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.key, func(t *testing.T) {
+			r, log := fakeRunner(t)
+			r.Search = reviewRequestedSearch
+			m := newModel(r, 0)
+			m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+
+			m, cmd := step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tc.key)})
+			if cmd == nil {
+				t.Fatalf("key %q did not reload the PR list", tc.key)
+			}
+			if m.r.State != tc.state || m.r.Search != tc.search {
+				t.Fatalf("scope after %q = state %q search %q", tc.key, m.r.State, m.r.Search)
+			}
+			if m.status != tc.status {
+				t.Fatalf("status after %q = %q, want %q", tc.key, m.status, tc.status)
+			}
+			if _, ok := cmd().(prsMsg); !ok {
+				t.Fatal("scope change returned an unexpected message")
+			}
+			if tc.search != "" {
+				if got := readLog(t, log); !strings.Contains(got, "--search "+tc.search) {
+					t.Fatalf("search filter missing from command:\n%s", got)
+				}
+			}
+		})
+	}
+}
+
+func TestOpenPRLinkForm(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	if m.form.kind != formPRLink {
+		t.Fatalf("p did not open the PR link form: %+v", m.form)
+	}
+	view := m.renderForm()
+	if !strings.Contains(view, "enter: open • esc: cancel") || strings.Contains(view, "ctrl+s") {
+		t.Fatalf("PR link form should only offer enter and esc: %q", view)
+	}
+
+	ctrlSModel, cmd := m.handleFormKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+	ctrlS := ctrlSModel.(model)
+	if ctrlS.form.kind != formPRLink || cmd != nil {
+		t.Fatalf("ctrl+s should not submit the PR link form: form=%v cmd=%v", ctrlS.form.kind, cmd)
+	}
+
+	m.form.fields[0].text.SetValue("https://github.com/owner/other/pull/7")
+	next, cmd := m.submitForm()
+	if next.form.kind != formNone || next.view != viewPR || next.selectedPR == nil {
+		t.Fatalf("PR link not opened: form=%v view=%v selected=%+v", next.form.kind, next.view, next.selectedPR)
+	}
+	if next.selectedPR.Number != 7 || next.r.Repo != "owner/other" {
+		t.Fatalf("PR link parsed as repo=%q pr=%d", next.r.Repo, next.selectedPR.Number)
+	}
+	if cmd == nil {
+		t.Fatal("opening a PR link did not queue a detail load")
+	}
+
+	m.form.fields[0].text.SetValue("nope")
+	invalid, _ := m.submitForm()
+	if invalid.form.kind != formPRLink {
+		t.Fatalf("invalid PR input closed the form: %+v", invalid.form)
+	}
+}
+
+func TestRepoFormOnlyEnterAndEsc(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
+	if m.form.kind != formRepo {
+		t.Fatalf("R did not open the repo form: %+v", m.form)
+	}
+	view := m.renderForm()
+	if !strings.Contains(view, "enter: apply • esc: cancel") || strings.Contains(view, "ctrl+s") {
+		t.Fatalf("repo form should only offer enter and esc: %q", view)
+	}
+
+	ctrlSModel, cmd := m.handleFormKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+	ctrlS := ctrlSModel.(model)
+	if ctrlS.form.kind != formRepo || cmd != nil {
+		t.Fatalf("ctrl+s should not submit the repo form: form=%v cmd=%v", ctrlS.form.kind, cmd)
+	}
+	tabModel, cmd := m.handleFormKey(tea.KeyMsg{Type: tea.KeyTab})
+	tab := tabModel.(model)
+	if tab.form.focus != m.form.focus || cmd != nil {
+		t.Fatalf("tab should not move focus in the repo form: focus=%d cmd=%v", tab.form.focus, cmd)
+	}
+
+	m.form.fields[0].text.SetValue("owner/newrepo")
+	next, cmd := m.submitForm()
+	if next.form.kind != formNone || next.r.Repo != "owner/newrepo" || cmd == nil {
+		t.Fatalf("repo not applied: form=%v repo=%q cmd=%v", next.form.kind, next.r.Repo, cmd)
+	}
+
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyEsc})
+	if m.form.kind != formNone {
+		t.Fatalf("esc did not cancel the repo form: %+v", m.form)
+	}
+}
+
+func TestJKKeysAreNotCommands(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	m, _ = step(m, prsMsg{prs: []PR{
+		{Number: 41, Title: "First", Author: PRAuthor{Login: "alice"}},
+		{Number: 42, Title: "Second", Author: PRAuthor{Login: "alice"}},
+	}})
+
+	for _, key := range []string{"j", "k"} {
+		m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+		if m.prCursor != 0 {
+			t.Fatalf("key %q moved the PR cursor to %d", key, m.prCursor)
+		}
+	}
+
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	m.tab = tabDiff
+	m.diffLines = []diffLineMeta{
+		{path: "main.go", line: 1, side: "RIGHT", comment: true},
+		{path: "main.go", line: 2, side: "RIGHT", comment: true},
+	}
+	for _, key := range []string{"j", "k"} {
+		m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+		if m.diffCursor != 0 {
+			t.Fatalf("key %q moved the diff cursor to %d", key, m.diffCursor)
+		}
 	}
 }

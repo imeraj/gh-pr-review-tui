@@ -30,8 +30,9 @@ var (
 			BorderForeground(borderC).
 			Padding(0, 1)
 
-	tabActive = lipgloss.NewStyle().Bold(true).Foreground(accent).Background(lipgloss.Color("235")).Padding(0, 2)
-	tabIdle   = lipgloss.NewStyle().Foreground(muted).Padding(0, 2)
+	// Tabs use the same blue as section labels (Status, Reviews, Checks…).
+	tabActive = lipgloss.NewStyle().Bold(true).Foreground(blue).Background(lipgloss.Color("235")).Padding(0, 2)
+	tabIdle   = lipgloss.NewStyle().Foreground(blue).Padding(0, 2)
 
 	selectedMark = lipgloss.NewStyle().Foreground(white).Bold(true).Render("▸")
 	plainMark    = " "
