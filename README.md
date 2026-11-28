@@ -162,6 +162,10 @@ context lines target the RIGHT side; deleted lines target the LEFT side. Line
 numbers stay continuous, including blank added/deleted lines. There are no
 `h`/`l` keys; the side is chosen by clicking LEFT or RIGHT.
 
+Long diff lines wrap to the full terminal width instead of being clipped.
+Wrapped segments keep the same line number and comment targets, and
+side-by-side cells wrap independently.
+
 The gutter uses icons instead of line backgrounds: `▸` marks the selected line
 and `🗨` marks a line with existing comments, including comments found through
 GitHub's comment API. Click `🗨` to open that line's comments in an overlay on

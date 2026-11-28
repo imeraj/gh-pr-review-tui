@@ -238,6 +238,8 @@ type model struct {
 	diffRows       []int
 	diffCursor     int
 	diffMode       diffMode
+	diffScreenRows []int // screen line -> logical diff row
+	diffRowScreens []int // logical diff row -> first screen line
 	splitRows      []splitRow
 	splitRowNums   []int
 	splitCursor    int
@@ -1117,7 +1119,11 @@ func (m model) diffRowFromMouse(msg tea.MouseMsg) (int, int, bool) {
 	if msg.Y < top || msg.Y >= bottom {
 		return 0, 0, false
 	}
-	row := msg.Y - top + m.detailViewport.YOffset
+	screenLine := msg.Y - top + m.detailViewport.YOffset
+	if screenLine < 0 || screenLine >= len(m.diffScreenRows) {
+		return 0, 0, false
+	}
+	row := m.diffScreenRows[screenLine]
 	if m.diffMode == diffSplit {
 		if row < 0 || row >= len(m.splitRows) {
 			return 0, 0, false
@@ -1134,12 +1140,24 @@ func (m model) diffRowFromMouse(msg tea.MouseMsg) (int, int, bool) {
 	return row, 1, true
 }
 
+// diffCodeWidth uses the full terminal width. Long lines wrap instead of
+// being clipped, including in very small windows.
+func (m model) diffCodeWidth() int {
+	return max(1, m.detailViewport.Width-16)
+}
+
+func (m model) diffWrapWidth() int {
+	return m.detailViewport.Width
+}
+
+// splitColumnWidth is derived from the rendered width so both cells and the
+// separator fit without spilling onto another screen row.
 func (m model) splitColumnWidth() int {
-	w := (m.width - 6) / 2
-	if w < 16 {
-		w = 16
-	}
-	return w
+	return max(7, (m.detailViewport.Width-5)/2)
+}
+
+func (m model) splitTextWidth() int {
+	return max(0, m.splitColumnWidth()-7)
 }
 
 func (m model) commentBubbleX(side int) (int, int) {
@@ -2450,14 +2468,17 @@ func (m *model) ensureVisible() {
 	}
 	switch m.tab {
 	case tabDiff:
-		if m.diffMode == diffSplit {
-			m.scrollTo(&m.detailViewport, m.splitRowNums, m.splitCursor)
-		} else {
-			m.scrollTo(&m.detailViewport, m.diffRows, m.diffCursor)
-		}
+		m.scrollTo(&m.detailViewport, m.diffRowScreens, m.diffCursorOrSplitCursor())
 	case tabThreads:
 		m.scrollTo(&m.detailViewport, m.detailLines, m.threadCursor)
 	}
+}
+
+func (m model) diffCursorOrSplitCursor() int {
+	if m.diffMode == diffSplit {
+		return m.splitCursor
+	}
+	return m.diffCursor
 }
 
 func (m *model) scrollTo(vp *viewport.Model, lines []int, cursor int) {
@@ -2517,10 +2538,7 @@ func (m *model) detailContent() (string, []int) {
 		content, _ := decorateLinks(m.overviewContent())
 		return content, nil
 	case tabDiff:
-		if m.diffMode == diffSplit {
-			return m.splitContent(), nil
-		}
-		return m.diffContent(), nil
+		return m.wrappedDiffContent(), nil
 	case tabThreads:
 		return m.threadsContent()
 	}
@@ -2760,11 +2778,7 @@ func (m *model) splitContent() string {
 	if len(m.splitRows) == 0 {
 		return hintStyle.Render("No diff for this PR. Press w to open it in the browser.")
 	}
-	colWidth := m.splitColumnWidth()
-	textWidth := colWidth - 7 // number (4) + gutter marker (3) + cell space (1)
-	if textWidth < 4 {
-		textWidth = 4
-	}
+	textWidth := m.splitTextWidth() // number (4) + gutter marker (3) + cell space (1)
 
 	var b strings.Builder
 	activeSide := m.diffSide
@@ -2792,6 +2806,105 @@ func (m *model) splitContent() string {
 	return b.String()
 }
 
+// wrappedDiffContent renders diff rows with long lines wrapped to at most
+// diffLineLimit columns. It also records the mapping used by mouse clicks so
+// every wrapped segment still selects the same logical diff row.
+func (m *model) wrappedDiffContent() string {
+	if m.loading && strings.TrimSpace(m.diffText) == "" {
+		m.diffScreenRows = nil
+		m.diffRowScreens = nil
+		return m.diffContent()
+	}
+	lines := m.parseDiff()
+	if len(lines) == 0 {
+		m.diffScreenRows = nil
+		m.diffRowScreens = nil
+		return m.diffContent()
+	}
+	if m.diffMode == diffSplit {
+		return m.wrappedSplitContent()
+	}
+	return m.wrappedUnifiedContent(lines)
+}
+
+func (m *model) wrappedUnifiedContent(lines []string) string {
+	codeWidth := m.diffCodeWidth()
+	out := make([]string, 0, len(lines)*2)
+	m.diffScreenRows = make([]int, 0, len(lines)*2)
+	m.diffRowScreens = make([]int, len(lines))
+	blankPrefix := strings.Repeat(" ", 16)
+	for i, line := range lines {
+		meta := m.diffLines[i]
+		active := m.inSelectedRange(i) || i == m.diffCursor
+		marker := gutterMarker(meta.hasComment, active)
+		prefix := fmt.Sprintf("%4s %4s %s   ", gutterNum(meta.oldLine), gutterNum(meta.newLine), marker)
+		segments := wrapPlainText(line, codeWidth)
+		m.diffRowScreens[i] = len(out)
+		for j, segment := range segments {
+			gutter := prefix
+			if j > 0 {
+				gutter = blankPrefix
+			}
+			out = append(out, padDisplayWidth(gutter+diffTextStyle(segment, line), m.diffWrapWidth()))
+			m.diffScreenRows = append(m.diffScreenRows, i)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func (m *model) wrappedSplitContent() string {
+	m.parseDiff()
+	textWidth := m.splitTextWidth()
+	totalWidth := m.diffWrapWidth()
+	separator := lipgloss.NewStyle().Foreground(borderC).Render(" │ ")
+	blankPrefix := strings.Repeat(" ", 8)
+	out := make([]string, 0, len(m.splitRows)*2)
+	m.diffScreenRows = make([]int, 0, len(m.splitRows)*2)
+	m.diffRowScreens = make([]int, len(m.splitRows))
+	activeSide := m.diffSide
+	if m.selAnchor >= 0 {
+		activeSide = m.selSide
+	}
+	for i, row := range m.splitRows {
+		m.diffRowScreens[i] = len(out)
+		if row.header != "" {
+			for _, segment := range wrapPlainText(row.header, totalWidth) {
+				out = append(out, padDisplayWidth(titleStyle.Render(segment), totalWidth))
+				m.diffScreenRows = append(m.diffScreenRows, i)
+			}
+			continue
+		}
+		selected := m.inSelectedRange(i)
+		cursor := i == m.splitCursor
+		leftActive := (selected && activeSide == 0) || (cursor && m.diffSide == 0)
+		rightActive := (selected && activeSide == 1) || (cursor && m.diffSide == 1)
+		leftSegments := wrapPlainText(row.left.text, textWidth)
+		rightSegments := wrapPlainText(row.right.text, textWidth)
+		for j := 0; j < max(len(leftSegments), len(rightSegments)); j++ {
+			leftPrefix, rightPrefix := blankPrefix, blankPrefix
+			if j == 0 {
+				leftMark := gutterMarker(row.left.hasComment, leftActive && row.left.line > 0)
+				rightMark := gutterMarker(row.right.hasComment, rightActive && row.right.line > 0)
+				leftPrefix = fmt.Sprintf("%4s%s ", gutterNum(row.left.line), leftMark)
+				rightPrefix = fmt.Sprintf("%4s%s ", gutterNum(row.right.line), rightMark)
+			}
+			left := ""
+			if j < len(leftSegments) {
+				left = signTextStyle(leftSegments[j], row.left.sign)
+			}
+			right := ""
+			if j < len(rightSegments) {
+				right = signTextStyle(rightSegments[j], row.right.sign)
+			}
+			rowText := leftPrefix + padDisplayWidth(left, textWidth) + separator +
+				rightPrefix + padDisplayWidth(right, textWidth)
+			out = append(out, padDisplayWidth(rowText, totalWidth))
+			m.diffScreenRows = append(m.diffScreenRows, i)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 func splitCellView(cell diffCell, textWidth int, active bool) string {
 	marker := gutterMarker(cell.hasComment, active && cell.line > 0)
 	body := truncateToWidth(cell.text, textWidth)
@@ -2803,6 +2916,43 @@ func splitCellView(cell diffCell, textWidth int, active bool) string {
 	}
 	pad := strings.Repeat(" ", max(0, textWidth-lipgloss.Width(body)))
 	return fmt.Sprintf("%4s%s ", gutterNum(cell.line), marker) + body + pad
+}
+
+func padDisplayWidth(s string, width int) string {
+	if w := lipgloss.Width(s); w < width {
+		return s + strings.Repeat(" ", width-w)
+	}
+	return s
+}
+
+// wrapPlainText wraps plain diff text by terminal columns. It breaks long
+// words rather than clipping them, and always returns at least one segment.
+func wrapPlainText(s string, width int) []string {
+	if width <= 0 {
+		return []string{""}
+	}
+	if s == "" {
+		return []string{""}
+	}
+	var (
+		out []string
+		b   strings.Builder
+		col int
+	)
+	for _, r := range s {
+		w := lipgloss.Width(string(r))
+		if w <= 0 {
+			w = 1
+		}
+		if col+w > width && col > 0 {
+			out = append(out, b.String())
+			b.Reset()
+			col = 0
+		}
+		b.WriteRune(r)
+		col += w
+	}
+	return append(out, b.String())
 }
 
 func truncateToWidth(s string, width int) string {
@@ -2863,17 +3013,33 @@ func decorateLinks(content string) (string, []linkRegion) {
 }
 
 func diffLineStyle(line string) string {
+	return diffTextStyle(line, line)
+}
+
+// diffTextStyle styles a wrapped fragment using the original line's class.
+func diffTextStyle(text, original string) string {
 	switch {
-	case strings.HasPrefix(line, "diff --git"), strings.HasPrefix(line, "index "):
-		return titleStyle.Render(line)
-	case strings.HasPrefix(line, "@@"):
-		return keyStyle.Render(line)
-	case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
-		return lipgloss.NewStyle().Foreground(green).Render(line)
-	case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
-		return lipgloss.NewStyle().Foreground(red).Render(line)
+	case strings.HasPrefix(original, "diff --git"), strings.HasPrefix(original, "index "):
+		return titleStyle.Render(text)
+	case strings.HasPrefix(original, "@@"):
+		return keyStyle.Render(text)
+	case strings.HasPrefix(original, "+") && !strings.HasPrefix(original, "+++"):
+		return lipgloss.NewStyle().Foreground(green).Render(text)
+	case strings.HasPrefix(original, "-") && !strings.HasPrefix(original, "---"):
+		return lipgloss.NewStyle().Foreground(red).Render(text)
 	default:
-		return line
+		return text
+	}
+}
+
+func signTextStyle(text, sign string) string {
+	switch sign {
+	case "+":
+		return lipgloss.NewStyle().Foreground(green).Render(text)
+	case "-":
+		return lipgloss.NewStyle().Foreground(red).Render(text)
+	default:
+		return text
 	}
 }
 
@@ -3637,7 +3803,7 @@ func (m model) renderHelp() string {
 	b.WriteString(keyStyle.Render("Overview") + "\n")
 	b.WriteString("  PR title, author, branch, state, and description from GitHub\n\n")
 	b.WriteString(keyStyle.Render("Diff") + "\n")
-	b.WriteString("  j/k        next / previous commentable line\n  enter / c  inline comment on selected line(s)\n  s          toggle unified / split view\n  g / G      first / last line\n  ctrl+f/b   page down / up\n  mouse      click to select, drag/shift-click a range, double-click to comment\n  🗨 click   view existing comment on that line\n  wheel      scroll the diff\n  w          open PR in browser\n\n")
+	b.WriteString("  j/k        next / previous commentable line\n  enter / c  inline comment on selected line(s)\n  s          toggle unified / split view\n  g / G      first / last line\n  ctrl+f/b   page down / up\n  mouse      click to select, drag/shift-click a range, double-click to comment\n  🗨 click   view existing comment on that line\n  wheel      scroll the diff (long lines wrap to window width)\n  w          open PR in browser\n\n")
 	b.WriteString(keyStyle.Render("Comment box") + "\n")
 	b.WriteString("  click 🗨   open comments for a diff line\n  [ Reply ] / r  reply to that thread\n  esc / enter    close\n\n")
 	b.WriteString(keyStyle.Render("Review controls") + "\n")
