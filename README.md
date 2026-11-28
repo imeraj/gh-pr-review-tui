@@ -7,22 +7,6 @@ diffs, open posted comments, reply, and submit reviews.
 
 [ext]: https://github.com/agynio/gh-pr-review
 
-## Coverage
-
-| Extension command | TUI entry point |
-| --- | --- |
-| PR patch (`gh pr diff`) | **Diff** tab (`2`); split by default, `s` toggles unified |
-| `review view` | Loads completed reviews, inline comments, and thread metadata |
-| `review --start` | automatic when adding a comment or submitting |
-| `review --add-comment` | `enter` / `c` on a selected Diff line |
-| `review --submit` | `q` → `c`/`a`/`r`, or `S` |
-| `comments reply` | `[ Reply ]` or `r` in the comment overlay |
-| `threads list` | Loads thread metadata for diff comment bubbles |
-
-It also uses `gh pr list` to pick a PR, `gh repo view` to detect the current
-repository, `gh pr checks` for CI status, and `gh api` for review states, commit
-statuses, check runs/annotations, posted comments, and PR timeline activity.
-
 ## Install / build
 
 ```sh
