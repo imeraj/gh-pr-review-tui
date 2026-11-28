@@ -645,6 +645,38 @@ func TestReviewSubmitReturnsToPRListWithoutPRArgument(t *testing.T) {
 	}
 }
 
+func TestArrowKeysMovePRSelection(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	m, _ = step(m, prsMsg{prs: []PR{
+		{Number: 101, Title: "First PR", Author: PRAuthor{Login: "alice"}},
+		{Number: 102, Title: "Second PR", Author: PRAuthor{Login: "bob"}},
+	}})
+
+	selectedLine := func() string {
+		plain := ansiEscapeRE.ReplaceAllString(m.prViewport.View(), "")
+		for _, line := range strings.Split(plain, "\n") {
+			if strings.Contains(line, "▸") {
+				return line
+			}
+		}
+		return ""
+	}
+	if line := selectedLine(); !strings.Contains(line, "#101") {
+		t.Fatalf("initial selection = %q", line)
+	}
+
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyDown})
+	if line := selectedLine(); !strings.Contains(line, "#102") {
+		t.Fatalf("selection after Down = %q", line)
+	}
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyUp})
+	if line := selectedLine(); !strings.Contains(line, "#101") {
+		t.Fatalf("selection after Up = %q", line)
+	}
+}
+
 func TestOpeningPRFromListShowsLoadingPlaceholder(t *testing.T) {
 	r, _ := fakeRunner(t)
 	m := newModel(r, 0)

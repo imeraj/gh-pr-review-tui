@@ -1299,19 +1299,19 @@ func (m model) handlePRListKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "j", "down":
 		if m.prCursor < len(m.visiblePRs)-1 {
 			m.prCursor++
-			m.ensureVisible()
+			m.rebuild()
 		}
 	case "k", "up":
 		if m.prCursor > 0 {
 			m.prCursor--
-			m.ensureVisible()
+			m.rebuild()
 		}
 	case "g", "home":
 		m.prCursor = 0
-		m.ensureVisible()
+		m.rebuild()
 	case "G", "end":
 		m.prCursor = len(m.visiblePRs) - 1
-		m.ensureVisible()
+		m.rebuild()
 	case "/":
 		m.filtering = true
 		m.prFilter.Focus()
