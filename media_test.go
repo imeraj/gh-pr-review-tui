@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/png"
@@ -228,6 +229,56 @@ func TestOverviewLoadsCommentMediaPreview(t *testing.T) {
 		if !strings.Contains(view, want) {
 			t.Fatalf("overview missing %q: %q", want, view)
 		}
+	}
+}
+
+func TestThreadCommentMediaLoadsInOverlay(t *testing.T) {
+	forceKittyMedia(t)
+	srv := pngServer(t, 40, 20)
+	defer srv.Close()
+
+	mediaURL := srv.URL + "/overlay.png"
+	replies := []ThreadReply{{
+		AuthorLogin: "bob",
+		Body:        "Overlay shot: ![" + mediaURL + "](" + mediaURL + ")",
+		CreatedAt:   "2026-11-27T11:00:00Z",
+	}}
+	raw, err := json.Marshal(replies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _ := fakeRunner(t)
+	m := newModel(r, 42)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 120, Height: 40})
+	m.selectedPR = &PR{Number: 42, Title: "Fix parser"}
+	m.view = viewPR
+	m.pendingThreadID = "thread-1"
+
+	m, cmd := step(m, doneMsg{label: "Thread comments", result: string(raw)})
+	if cmd == nil {
+		t.Fatal("thread comment media load did not start")
+	}
+	msg, ok := cmd().(mediaMsg)
+	if !ok {
+		t.Fatalf("media load result = %T, want mediaMsg", cmd())
+	}
+	m, _ = step(m, msg)
+
+	view := m.renderCommentView()
+	for _, want := range []string{"@bob", mediaURL, mediaActionLabel("image"), termimg.PLACEHOLDER_CHAR} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("comment overlay missing %q: %q", want, view)
+		}
+	}
+	_, regions := m.renderCommentViewWithRegions()
+	if len(regions) < 2 {
+		t.Fatalf("overlay media regions = %+v, want label and preview", regions)
+	}
+	previewRegion := regions[1]
+	box := m.renderCommentView()
+	top := m.overlayY(len(strings.Split(box, "\n")), len(strings.Split(m.renderBase(), "\n")))
+	if got := m.linkAtComment(previewRegion.start, top+previewRegion.line); got != mediaURL {
+		t.Fatalf("linkAtComment on preview = %q, want %q", got, mediaURL)
 	}
 }
 

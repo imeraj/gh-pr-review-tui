@@ -770,6 +770,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.commentView.open = true
 			m.err = nil
 			m.status = fmt.Sprintf("💬 %d comments", len(replies))
+			m.media = m.mergeMediaForDetail()
+			if urls := m.mediaCandidatesToLoad(); len(urls) > 0 {
+				return m, m.loadMedia(urls)
+			}
 			return m, nil
 		}
 		if msg.label == "Submit review" {

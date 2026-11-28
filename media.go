@@ -246,6 +246,24 @@ func (m model) mediaBodies() []string {
 	for _, c := range m.issueComments {
 		bodies = append(bodies, c.Body)
 	}
+	// Diff comment overlays use bodies from the review extension and the
+	// GraphQL thread cache, which are separate from the REST posted comments.
+	for _, review := range m.report.Reviews {
+		for _, c := range review.Comments {
+			bodies = append(bodies, c.Body)
+			for _, reply := range c.ThreadComments {
+				bodies = append(bodies, reply.Body)
+			}
+		}
+	}
+	for _, replies := range m.threadCommentCache {
+		for _, reply := range replies {
+			bodies = append(bodies, reply.Body)
+		}
+	}
+	for _, reply := range m.commentView.comments {
+		bodies = append(bodies, reply.Body)
+	}
 	return bodies
 }
 
