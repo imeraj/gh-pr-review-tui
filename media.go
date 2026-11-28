@@ -38,10 +38,12 @@ const (
 )
 
 var (
-	markdownImageRE = regexp.MustCompile(`!\[[^\]]*\]\(([^\s)]+)`)
-	htmlImageRE     = regexp.MustCompile(`(?i)<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']`)
-	bareMediaRE     = regexp.MustCompile(`(?i)https?://[^\s<>"')]+?\.(?:png|jpe?g|gif|webp|avif|bmp|svg|mp4|webm|mov|m4v)(?:\?[^\s<>"')]*)?`)
-	attachmentRE    = regexp.MustCompile(`https?://(?:private-user-images\.githubusercontent\.com|github\.com/user-attachments/assets)/[^\s<>"')]+`)
+	markdownImageRE     = regexp.MustCompile(`!\[[^\]]*\]\(([^\s)]+)`)
+	markdownImageHideRE = regexp.MustCompile(`!\[([^\]]*)\]\(([^\s)]+)\)`)
+	markdownLinkHideRE  = regexp.MustCompile(`\[([^\]]+)\]\(([^\s)]+)\)`)
+	htmlImageRE         = regexp.MustCompile(`(?i)<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']`)
+	bareMediaRE         = regexp.MustCompile(`(?i)https?://[^\s<>"')]+?\.(?:png|jpe?g|gif|webp|avif|bmp|svg|mp4|webm|mov|m4v)(?:\?[^\s<>"')]*)?`)
+	attachmentRE        = regexp.MustCompile(`https?://(?:private-user-images\.githubusercontent\.com|github\.com/user-attachments/assets)/[^\s<>"')]+`)
 
 	mediaHTTPClient = &http.Client{Timeout: 20 * time.Second}
 
@@ -113,6 +115,59 @@ func cleanMediaURL(raw string) string {
 		return ""
 	}
 	return u
+}
+
+// hideMediaURLs removes media URLs from displayed text. The media card below
+// the text owns interaction, so the raw link is no longer shown twice.
+func (m model) hideMediaURLs(s string) string {
+	if len(m.media) == 0 || s == "" {
+		return s
+	}
+	known := make(map[string]bool, len(m.media)*2)
+	for _, item := range m.media {
+		if item.URL == "" {
+			continue
+		}
+		known[item.URL] = true
+		if u := cleanMediaURL(item.URL); u != "" {
+			known[u] = true
+		}
+	}
+	isKnown := func(raw string) bool {
+		return known[cleanMediaURL(raw)]
+	}
+
+	out := markdownImageHideRE.ReplaceAllStringFunc(s, func(match string) string {
+		parts := markdownImageHideRE.FindStringSubmatch(match)
+		if !isKnown(parts[2]) {
+			return match
+		}
+		alt := strings.TrimSpace(parts[1])
+		if alt == "" || alt == cleanMediaURL(parts[2]) {
+			return ""
+		}
+		return alt
+	})
+	out = markdownLinkHideRE.ReplaceAllStringFunc(out, func(match string) string {
+		parts := markdownLinkHideRE.FindStringSubmatch(match)
+		if isKnown(parts[2]) {
+			return parts[1]
+		}
+		return match
+	})
+	out = htmlImageRE.ReplaceAllStringFunc(out, func(match string) string {
+		parts := htmlImageRE.FindStringSubmatch(match)
+		if isKnown(parts[1]) {
+			return ""
+		}
+		return match
+	})
+	for u := range known {
+		if u != "" {
+			out = strings.ReplaceAll(out, u, "")
+		}
+	}
+	return strings.ReplaceAll(out, "![]()", "")
 }
 
 func extractMediaURLs(bodies ...string) []string {
@@ -282,8 +337,8 @@ func mediaActionLabel(kind string) string {
 }
 
 // writeMediaPreviews renders the inline action and preview for media found in
-// a body. It also returns clickable regions so clicking the label or the image
-// itself opens the original URL in the browser.
+// a body. It also returns clickable regions so clicking the action label, the
+// fallback hint, or the preview itself opens the original URL in the browser.
 func (m model) writeMediaPreviews(b *strings.Builder, body string, width int) []mediaRegion {
 	var regions []mediaRegion
 	for _, item := range m.media {
@@ -303,22 +358,28 @@ func (m model) writeMediaPreviews(b *strings.Builder, body string, width int) []
 
 		if item.Loading && item.Preview == "" {
 			b.WriteString(hintStyle.Render("  Rendering preview…") + "\n")
-			continue
+		} else if item.Preview == "" {
+			hint := "Click to open the media in your browser."
+			b.WriteString("  " + linkStyle.Render(hint) + "\n")
+			regions = append(regions, mediaRegion{
+				line:  line + 1,
+				start: 2,
+				end:   2 + lipgloss.Width(hint) - 1,
+				rows:  1,
+				url:   item.URL,
+			})
+		} else {
+			lines := strings.Split(item.Preview, "\n")
+			b.WriteString(indentLines(lines, "  ", width))
+			cols := lipgloss.Width(lines[0])
+			regions = append(regions, mediaRegion{
+				line:  line + 1,
+				start: 2,
+				end:   2 + clamp(cols, 1, width) - 1,
+				rows:  len(lines),
+				url:   item.URL,
+			})
 		}
-		if item.Preview == "" {
-			b.WriteString(hintStyle.Render("  Click to open the media in your browser.") + "\n")
-			continue
-		}
-		lines := strings.Split(item.Preview, "\n")
-		b.WriteString(indentLines(lines, "  ", width))
-		cols := lipgloss.Width(lines[0])
-		regions = append(regions, mediaRegion{
-			line:  line + 1,
-			start: 2,
-			end:   2 + clamp(cols, 1, width) - 1,
-			rows:  len(lines),
-			url:   item.URL,
-		})
 	}
 	return regions
 }

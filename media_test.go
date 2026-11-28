@@ -210,16 +210,19 @@ func TestOverviewLoadsInlineMediaPreview(t *testing.T) {
 	mediaURL := srv.URL + "/shot.png"
 	m := detailWithImageMedia(t, mediaURL, "Screenshot: !["+mediaURL+"]("+mediaURL+")")
 	view := m.overviewContent()
-	for _, want := range []string{"Screenshot:", mediaURL, mediaActionLabel("image"), termimg.PLACEHOLDER_CHAR} {
+	for _, want := range []string{"Screenshot:", mediaActionLabel("image"), termimg.PLACEHOLDER_CHAR} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("overview missing %q: %q", want, view)
 		}
 	}
+	if strings.Contains(view, mediaURL) {
+		t.Fatalf("overview still shows the raw media URL: %q", view)
+	}
 	if strings.Contains(view, "\nMedia\n") {
 		t.Fatalf("overview still has a separate Media section: %q", view)
 	}
-	if strings.Index(view, mediaURL) > strings.Index(view, termimg.PLACEHOLDER_CHAR) {
-		t.Fatalf("preview is not inline after the link: %q", view)
+	if strings.Index(view, mediaActionLabel("image")) > strings.Index(view, termimg.PLACEHOLDER_CHAR) {
+		t.Fatalf("preview is not inline after the action: %q", view)
 	}
 }
 
@@ -236,10 +239,13 @@ func TestOverviewLoadsCommentMediaPreview(t *testing.T) {
 	}
 	m := detailWithImageMedia(t, mediaURL, "Comment media", comment)
 	view := m.overviewContent()
-	for _, want := range []string{"@alice", mediaURL, mediaActionLabel("image"), termimg.PLACEHOLDER_CHAR} {
+	for _, want := range []string{"@alice", mediaActionLabel("image"), termimg.PLACEHOLDER_CHAR} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("overview missing %q: %q", want, view)
 		}
+	}
+	if strings.Contains(view, mediaURL) {
+		t.Fatalf("overview still shows the raw media URL: %q", view)
 	}
 }
 
@@ -276,10 +282,13 @@ func TestThreadCommentMediaLoadsInOverlay(t *testing.T) {
 	m, _ = step(m, msg)
 
 	view := m.renderCommentView()
-	for _, want := range []string{"@bob", mediaURL, mediaActionLabel("image"), termimg.PLACEHOLDER_CHAR} {
+	for _, want := range []string{"@bob", mediaActionLabel("image"), termimg.PLACEHOLDER_CHAR} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("comment overlay missing %q: %q", want, view)
 		}
+	}
+	if strings.Contains(view, mediaURL) {
+		t.Fatalf("comment overlay still shows the raw media URL: %q", view)
 	}
 	_, regions := m.renderCommentViewWithRegions()
 	if len(regions) < 2 {
@@ -308,10 +317,13 @@ func TestOverviewLoadsExtensionlessVideoPreview(t *testing.T) {
 		t.Fatalf("media kind = %q, want video", m.media[0].Kind)
 	}
 	view := m.overviewContent()
-	for _, want := range []string{mediaURL, mediaActionLabel("video"), termimg.PLACEHOLDER_CHAR} {
+	for _, want := range []string{mediaActionLabel("video"), termimg.PLACEHOLDER_CHAR} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("overview missing %q: %q", want, view)
 		}
+	}
+	if strings.Contains(view, mediaURL) {
+		t.Fatalf("overview still shows the raw media URL: %q", view)
 	}
 	if strings.Contains(view, "\nMedia\n") {
 		t.Fatalf("overview still has a separate Media section: %q", view)
@@ -326,8 +338,11 @@ func TestMediaFallsBackToClickableCard(t *testing.T) {
 	mediaURL := srv.URL + "/shot.png"
 	m := detailWithImageMedia(t, mediaURL, "Screenshot: "+mediaURL)
 	view := m.overviewContent()
-	if !strings.Contains(view, mediaActionLabel("image")) || !strings.Contains(view, mediaURL) {
+	if !strings.Contains(view, mediaActionLabel("image")) {
 		t.Fatalf("fallback card missing: %q", view)
+	}
+	if strings.Contains(view, mediaURL) {
+		t.Fatalf("fallback card still shows the raw media URL: %q", view)
 	}
 	if strings.Contains(view, termimg.PLACEHOLDER_CHAR) || strings.Contains(view, "\x1b_G") {
 		t.Fatalf("fallback should not emit graphics escapes: %q", view)
@@ -399,6 +414,36 @@ func TestMediaActionClickOpensBrowser(t *testing.T) {
 	if string(data) != mediaURL {
 		t.Fatalf("opened URL = %q, want %q", string(data), mediaURL)
 	}
+}
+
+func TestMediaFallbackHintClickOpensURL(t *testing.T) {
+	forceNoNativeMedia(t)
+	mediaURL := "https://example.com/shot.png"
+	r, _ := fakeRunner(t)
+	m := newModel(r, 42)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 120, Height: 40})
+	m.view = viewPR
+	m.tab = tabOverview
+	m.selectedPR = &PR{Number: 42, Title: "Fix parser", Body: "Screenshot: " + mediaURL}
+	m.media = []mediaItem{{URL: mediaURL, Kind: "image", Width: mediaPreviewWidth(m.detailViewport.Width), Rows: 1}}
+
+	_, regions := m.overviewContentWithRegions()
+	if len(regions) < 2 {
+		t.Fatalf("media regions = %+v, want an action label and a clickable hint", regions)
+	}
+	hint := regions[1]
+	y := m.viewportTop() - m.detailViewport.YOffset + hint.line
+	if got := m.linkAtOverview(hint.start+2, y); got != mediaURL {
+		t.Fatalf("linkAtOverview on hint = %q, want %q", got, mediaURL)
+	}
+	next, cmd := step(m, tea.MouseMsg{
+		X: hint.start + 2, Y: y,
+		Action: tea.MouseActionPress, Button: tea.MouseButtonLeft,
+	})
+	if cmd == nil {
+		t.Fatal("clicking the fallback hint did not open a command")
+	}
+	_ = next
 }
 
 func TestNativePreviewClickOpensURL(t *testing.T) {

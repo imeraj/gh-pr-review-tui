@@ -3173,7 +3173,8 @@ func (m *model) overviewContentWithRegions() (string, []mediaRegion) {
 		b.WriteString("\n" + keyStyle.Render(name) + "\n")
 	}
 	writeWrapped := func(s string) {
-		b.WriteString(indentLines(wrapText(strings.TrimSpace(s), width), "  ", width))
+		display := m.hideMediaURLs(strings.TrimSpace(s))
+		b.WriteString(indentLines(wrapText(display, width), "  ", width))
 		regions = append(regions, m.writeMediaPreviews(&b, s, width)...)
 	}
 
@@ -3658,7 +3659,7 @@ func (m model) renderCommentViewWithRegions() (string, []mediaRegion) {
 		if width < 20 {
 			width = 20
 		}
-		b.WriteString(indentLines(wrapText(c.Body, width), "  ", width))
+		b.WriteString(indentLines(wrapText(m.hideMediaURLs(c.Body), width), "  ", width))
 		regions = append(regions, m.writeMediaPreviews(&b, c.Body, width)...)
 	}
 	b.WriteString(syncButtonStyle.Render("[ Reply ]") + " " + hintStyle.Render("(or press r)") + "\n")

@@ -114,7 +114,7 @@ immediately with a loading indicator while GitHub data is fetched concurrently;
 - posted inline and conversation comments, with author handles and bodies
 - screenshots and videos linked from the description or comments get a
   clickable `[ Open image ]` / `[ Play video ]` action that opens the original
-  in the browser
+  in the browser while the raw URL stays hidden
 - recent timeline activity (commits, labels, reviews, requests); conversation
   comments are not repeated here because they appear under **Posted comments**
 
@@ -122,10 +122,11 @@ Check apps such as Datadog appear only when they report a GitHub check, status,
 or annotation. The TUI does not need Datadog credentials.
 
 Media links get a clickable `[ Open image ]` / `[ Play video ]` card instead of
-inline terminal graphics; clicking it opens the original in the browser. Media
-is detected from the linked bytes, so extensionless GitHub attachments work
-too. For an opt-in experiment, set `GH_PR_REVIEW_TUI_IMAGE_PROTOCOL=kitty` to
-render Kitty graphics in Ghostty, Kitty, WezTerm and rio.
+inline terminal graphics; clicking the label, hint text, or preview opens the
+original in the browser. The raw URL is hidden so the body stays readable.
+Media is detected from the linked bytes, so extensionless GitHub attachments
+work too. For an opt-in experiment, set `GH_PR_REVIEW_TUI_IMAGE_PROTOCOL=kitty`
+to render Kitty graphics in Ghostty, Kitty, WezTerm and rio.
 
 ### Review submission
 
