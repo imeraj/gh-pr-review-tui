@@ -254,6 +254,7 @@ type model struct {
 	timeline       []TimelineEvent
 	reviewComments []PostedComment
 	issueComments  []PostedComment
+	media          []mediaItem
 	threadCursor   int
 	threadsMine    bool
 	detailViewport viewport.Model
@@ -667,10 +668,26 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			overview.Number = number
 			m.selectedPR = &overview
 		}
+		m.media = m.mergeMediaForDetail()
 		if wasSyncing && m.err == nil {
 			m.status = "✓ Comments synced"
 		} else if m.err == nil && m.selectedPR != nil {
 			m.status = fmt.Sprintf("PR #%d loaded • %s", m.selectedPR.Number, m.filters.summary())
+		}
+		m.rebuild()
+		if urls := pendingMediaURLs(m.media); len(urls) > 0 {
+			return m, m.loadMedia(urls)
+		}
+		return m, nil
+
+	case mediaMsg:
+		for _, updated := range msg.items {
+			for i := range m.media {
+				if m.media[i].URL == updated.URL {
+					m.media[i] = updated
+					break
+				}
+			}
 		}
 		m.rebuild()
 		return m, nil
@@ -1256,6 +1273,7 @@ func (m model) openPRAt(pos int) (tea.Model, tea.Cmd) {
 	pr := m.prs[m.visiblePRs[pos]]
 	selected := pr
 	m.selectedPR = &selected
+	m.media = nil
 	m.view = viewPR
 	m.tab = tabOverview
 	m.commentCursor = 0
@@ -1322,6 +1340,7 @@ func (m model) handlePRListKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		pr := m.prs[m.visiblePRs[m.prCursor]]
 		selected := pr
 		m.selectedPR = &selected
+		m.media = nil
 		m.view = viewPR
 		m.tab = tabOverview
 		m.commentCursor = 0
@@ -1846,6 +1865,7 @@ func (m model) backToPRList() (tea.Model, tea.Cmd) {
 	m.confirm = confirmState{kind: confirmNone}
 	m.view = viewPRs
 	m.selectedPR = nil
+	m.media = nil
 	m.commentView.open = false
 	m.loading = false
 	m.applySize()
@@ -3006,6 +3026,27 @@ func (m *model) overviewContent() string {
 		b.WriteString(hintStyle.Render("  No description provided."))
 	} else {
 		writeWrapped(body)
+	}
+
+	if len(m.media) > 0 {
+		section("Media")
+		for i, item := range m.media {
+			icon := "🖼"
+			if item.Kind == "video" {
+				icon = "🎬"
+			}
+			b.WriteString("  " + icon + " " + item.URL + "\n")
+			if item.Loading && item.Preview == "" {
+				b.WriteString(hintStyle.Render("  Rendering preview…") + "\n")
+			} else if item.Err != nil {
+				b.WriteString(hintStyle.Render("  Preview unavailable; click the link to open.") + "\n")
+			} else if item.Preview != "" {
+				b.WriteString(indentLines(strings.Split(item.Preview, "\n"), "  ", width))
+			}
+			if i < len(m.media)-1 {
+				b.WriteString("\n")
+			}
+		}
 	}
 
 	section("Reviews")
