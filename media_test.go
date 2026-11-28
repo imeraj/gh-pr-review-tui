@@ -208,7 +208,7 @@ func TestOverviewLoadsInlineMediaPreview(t *testing.T) {
 	defer srv.Close()
 
 	mediaURL := srv.URL + "/shot.png"
-	m := detailWithImageMedia(t, mediaURL, "Screenshot: !["+mediaURL+"]("+mediaURL+")")
+	m := detailWithImageMedia(t, mediaURL, "Screenshot: <img src=\""+mediaURL+"\" width=\"80\" />")
 	view := m.overviewContent()
 	for _, want := range []string{"Screenshot:", mediaActionLabel("image"), termimg.PLACEHOLDER_CHAR} {
 		if !strings.Contains(view, want) {
@@ -217,6 +217,9 @@ func TestOverviewLoadsInlineMediaPreview(t *testing.T) {
 	}
 	if strings.Contains(view, mediaURL) {
 		t.Fatalf("overview still shows the raw media URL: %q", view)
+	}
+	if strings.Contains(view, "/>") {
+		t.Fatalf("overview still shows leftover HTML markup: %q", view)
 	}
 	if strings.Contains(view, "\nMedia\n") {
 		t.Fatalf("overview still has a separate Media section: %q", view)
@@ -235,7 +238,7 @@ func TestOverviewLoadsCommentMediaPreview(t *testing.T) {
 	comment := PostedComment{
 		Kind:   "issue",
 		Author: PRAuthor{Login: "alice"},
-		Body:   "Check this: ![" + mediaURL + "](" + mediaURL + ")",
+		Body:   "Check this: <img src=\"" + mediaURL + "\" width=\"40\" />",
 	}
 	m := detailWithImageMedia(t, mediaURL, "Comment media", comment)
 	view := m.overviewContent()

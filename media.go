@@ -41,7 +41,7 @@ var (
 	markdownImageRE     = regexp.MustCompile(`!\[[^\]]*\]\(([^\s)]+)`)
 	markdownImageHideRE = regexp.MustCompile(`!\[([^\]]*)\]\(([^\s)]+)\)`)
 	markdownLinkHideRE  = regexp.MustCompile(`\[([^\]]+)\]\(([^\s)]+)\)`)
-	htmlImageRE         = regexp.MustCompile(`(?i)<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']`)
+	htmlImageRE         = regexp.MustCompile(`(?i)<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>`)
 	bareMediaRE         = regexp.MustCompile(`(?i)https?://[^\s<>"')]+?\.(?:png|jpe?g|gif|webp|avif|bmp|svg|mp4|webm|mov|m4v)(?:\?[^\s<>"')]*)?`)
 	attachmentRE        = regexp.MustCompile(`https?://(?:private-user-images\.githubusercontent\.com|github\.com/user-attachments/assets)/[^\s<>"')]+`)
 
