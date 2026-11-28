@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"os"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -218,6 +220,7 @@ type model struct {
 
 	lastClickRow int
 	lastClickAt  time.Time
+	mouseYOffset int
 
 	selecting bool
 	selAnchor int
@@ -716,7 +719,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.commentView.comments = replies
 			m.commentView.open = true
 			m.err = nil
-			m.status = fmt.Sprintf("💬 %d comments", len(replies))
+			m.status = fmt.Sprintf("%s %d comments", commentGlyph, len(replies))
 			m.media = m.mergeMediaForDetail()
 			if urls := m.mediaCandidatesToLoad(); len(urls) > 0 {
 				return m, m.loadMedia(urls)
@@ -777,7 +780,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			switch msg.label {
 			case "Add comment":
-				m.status = "💬 Comment added"
+				m.status = commentGlyph + " Comment added"
 			case "Open link":
 				m.status = "Link opened"
 			default:
@@ -927,7 +930,24 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // ---------- mouse ----------
 
+// platformMouseYOffset returns the correction needed for mouse row reports.
+// Terminal.app on macOS reports SGR rows one lower than the visible row, so
+// clicks land on the line above unless we shift them down by one. Other macOS
+// terminals follow the standard one-based convention and need no correction.
+func platformMouseYOffset() int {
+	if runtime.GOOS != "darwin" {
+		return 0
+	}
+	switch os.Getenv("TERM_PROGRAM") {
+	case "", "Apple_Terminal":
+		return 1
+	default:
+		return 0
+	}
+}
+
 func (m model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	msg.Y += m.mouseYOffset
 	if m.commentView.open {
 		if msg.Action == tea.MouseActionPress {
 			if url := m.linkAtComment(msg.X, msg.Y); url != "" {
@@ -1682,7 +1702,7 @@ func (m model) openDiffComments() (tea.Model, tea.Cmd) {
 	}
 	if len(comments) > 0 {
 		m.commentView = commentViewState{open: true, path: target.path, line: target.line, threadID: threadID, comments: comments}
-		m.status = fmt.Sprintf("💬 %d comments", len(comments))
+		m.status = fmt.Sprintf("%s %d comments", commentGlyph, len(comments))
 		return m, nil
 	}
 
@@ -1693,7 +1713,7 @@ func (m model) openDiffComments() (tea.Model, tea.Cmd) {
 		threadID = t.ThreadID
 		if cached := m.threadCommentCache[threadID]; len(cached) > 0 {
 			m.commentView = commentViewState{open: true, path: target.path, line: target.line, threadID: threadID, comments: cached}
-			m.status = fmt.Sprintf("💬 %d comments", len(cached))
+			m.status = fmt.Sprintf("%s %d comments", commentGlyph, len(cached))
 			return m, nil
 		}
 		m.commentView = commentViewState{path: target.path, line: target.line, threadID: threadID}
@@ -3750,7 +3770,7 @@ func (m model) renderCommentViewWithRegions() (string, []mediaRegion) {
 	}
 	var b strings.Builder
 	var regions []mediaRegion
-	b.WriteString(keyStyle.Render("💬 "+where) + "\n")
+	b.WriteString(keyStyle.Render(commentGlyph+" "+where) + "\n")
 	b.WriteString("\n")
 	for i, c := range v.comments {
 		if i > 0 {

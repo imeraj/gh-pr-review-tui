@@ -406,6 +406,30 @@ func TestClickingCommentBubbleViewsComment(t *testing.T) {
 	}
 }
 
+func TestMouseYOffsetShiftsCommentBubbleClicks(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 42)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	line := 1
+	m.selectedPR = &PR{Number: 42}
+	m.report = ReviewReport{Reviews: []ReportReview{{
+		Comments: []ReportComment{{Path: "main.go", Line: &line, ThreadID: "PRRT_1", Body: "nice"}},
+	}}}
+	m.tab = tabDiff
+	m.diffMode = diffSplit
+	m.diffText = "diff --git a/main.go b/main.go\n@@ -1 +1 @@\n-old\n+new\n"
+	m.parseDiff()
+	m.rebuild()
+	m.mouseYOffset = 1
+
+	bubbleX := m.splitColumnWidth() + 9
+	click := tea.MouseMsg{X: bubbleX, Y: m.viewportTop() + 2 - m.mouseYOffset, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}
+	m, _ = step(m, click)
+	if !m.commentView.open || !strings.Contains(m.renderCommentView(), "nice") {
+		t.Fatalf("offset bubble click did not open comment: view=%+v status=%q", m.commentView, m.status)
+	}
+}
+
 func TestThreadOnlyBubbleFetchesComments(t *testing.T) {
 	r, log := fakeRunner(t)
 	m := newModel(r, 42)

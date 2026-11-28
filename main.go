@@ -24,6 +24,7 @@ func main() {
 	}
 
 	m := newModel(r, 0)
+	m.mouseYOffset = platformMouseYOffset()
 	if warning != "" {
 		m.status = warning
 	}

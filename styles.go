@@ -39,9 +39,9 @@ var (
 
 	// Diff gutters use icons instead of shading the whole line. The comment
 	// marker is two cells wide so the gutter stays aligned for every state.
-	// Use a text-presentation quote bubble: the speech-bubble emoji can render
-	// dark or in color on macOS regardless of the foreground color.
-	commentGlyph     = "❝"
+	// A text-presentation speech bubble stays monochrome; the colored emoji
+	// variant can render in color or at double width depending on the terminal.
+	commentGlyph     = "🗨︎"
 	diffSelectedMark = lipgloss.NewStyle().Foreground(white).Bold(true).Render("▸")
 	diffCommentMark  = lipgloss.NewStyle().Foreground(white).Bold(true).Render(commentGlyph + " ")
 

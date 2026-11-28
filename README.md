@@ -158,8 +158,8 @@ Wrapped segments keep the same line number and comment targets, and
 side-by-side cells wrap independently.
 
 The gutter uses icons instead of line backgrounds: `▸` marks the selected line
-and `❝` marks a line with existing comments, including comments found through
-GitHub's comment API. Click `❝` to open that line's comments in an overlay on
+and `🗨︎` marks a line with existing comments, including comments found through
+GitHub's comment API. Click `🗨︎` to open that line's comments in an overlay on
 the same window; click outside the overlay, or press `esc`/`enter`, to close.
 Click `[ Reply ]` or press `r` to reply. Handles are shown for every author, and
 thread/review/comment IDs are never displayed.
@@ -167,7 +167,7 @@ thread/review/comment IDs are never displayed.
 Pressing `enter`/`c` reuses an existing pending review when one exists;
 otherwise it starts one automatically and opens a small form with file, line,
 and side prefilled. Write the body and press `ctrl+s` (or `enter` from the last
-field) to attach it. The status bar confirms with `💬 Comment added`.
+field) to attach it. The status bar confirms with `🗨︎ Comment added`.
 
 `gh-pr-review review view` rejects `PENDING` review states, so the TUI passes
 `--states APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED` by default. Pending
@@ -181,7 +181,7 @@ Mouse is enabled throughout:
 - click a tab to switch; click a PR or diff line to select
 - double-click to open/comment; drag or shift-click to select a range
 - use the wheel to scroll
-- click `❝` to view comments for that line
+- click `🗨︎` to view comments for that line
 - click underlined URLs in Overview or comment overlays to open them
 - click `[ Reply ]` in the comment overlay to start a reply
 

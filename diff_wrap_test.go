@@ -85,6 +85,21 @@ func TestClickOnWrappedContinuationSelectsLogicalRow(t *testing.T) {
 	}
 }
 
+func TestMouseYOffsetShiftsDiffClicksDown(t *testing.T) {
+	m := wrapTestModel(t, 100, diffUnified)
+	m.mouseYOffset = 1
+	_, _ = m.detailContent()
+	logical := 2
+	first := m.diffRowScreens[logical]
+	next, _ := step(m, tea.MouseMsg{
+		X: 20, Y: m.viewportTop() + first - m.mouseYOffset,
+		Action: tea.MouseActionPress, Button: tea.MouseButtonLeft,
+	})
+	if next.diffCursor != logical {
+		t.Fatalf("offset click selected row %d, want %d", next.diffCursor, logical)
+	}
+}
+
 func TestSplitDiffWrapsColumnsAndKeepsCommentTarget(t *testing.T) {
 	m := wrapTestModel(t, 100, diffSplit)
 	line := 1
