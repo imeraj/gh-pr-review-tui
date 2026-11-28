@@ -176,6 +176,17 @@ func TestRunnerBuildsCommands(t *testing.T) {
 	}
 }
 
+func TestShortGHDetailKeepsOnlyUsefulParts(t *testing.T) {
+	got := shortGHDetail(`gh: Could not approve for pull request review: failed to create review: GraphQL: Review Can not approve your own pull request (addPullRequestReview)`)
+	want := "Could not approve for pull request review. Can not approve your own pull request"
+	if got != want {
+		t.Fatalf("shortGHDetail = %q, want %q", got, want)
+	}
+	if got := shortGHDetail("gh: could not comment for pull request review"); got != "Could not comment for pull request review" {
+		t.Fatalf("shortGHDetail = %q", got)
+	}
+}
+
 func TestHeaderShowsReviewStatuses(t *testing.T) {
 	r, _ := fakeRunner(t)
 	m := newModel(r, 42)

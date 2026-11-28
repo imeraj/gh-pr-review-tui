@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/url"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // ghRunner is the only place that shells out. Keeping it small makes it easy
@@ -236,6 +238,74 @@ type ReplyOptions struct {
 	Body     string
 }
 
+var (
+	ghErrorExitRE    = regexp.MustCompile(`(?i)^exit status \d+:?$`)
+	ghErrorNoiseRE   = regexp.MustCompile(`(?i)^(?:gh|error|failed to create review|graphql)$`)
+	ghErrorSuffixRE  = regexp.MustCompile(`\s*\([^)]+\)$`)
+	ghErrorReviewRE  = regexp.MustCompile(`(?i)^review\s+`)
+	ghErrorUsageRE   = regexp.MustCompile(`(?i)^(?:usage|flags?|global flags?|examples?):`)
+	ghErrorSeeHelpRE = regexp.MustCompile(`(?i)^(?:see |run '?gh)`)
+)
+
+// shortGHDetail keeps the useful tail of extension errors. GitHub CLI failures
+// often include the invoked command, usage text, and GraphQL plumbing; users
+// only need the operation that failed and the reason it failed.
+func shortGHDetail(detail string) string {
+	lines := make([]string, 0, 2)
+	for _, raw := range strings.Split(strings.TrimSpace(detail), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if ghErrorUsageRE.MatchString(line) || ghErrorSeeHelpRE.MatchString(line) {
+			break
+		}
+		if ghErrorExitRE.MatchString(line) {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(line), "gh ") {
+			if i := strings.Index(line, ": "); i >= 0 {
+				line = strings.TrimSpace(line[i+2:])
+			}
+		}
+		line = strings.TrimSpace(strings.TrimPrefix(line, "gh:"))
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
+		return "Command failed"
+	}
+	if len(lines) > 2 {
+		lines = lines[len(lines)-2:]
+	}
+
+	var parts []string
+	for _, line := range lines {
+		for _, part := range strings.Split(line, ": ") {
+			part = strings.TrimSuffix(strings.TrimSpace(part), ".")
+			if part == "" || ghErrorNoiseRE.MatchString(part) {
+				continue
+			}
+			part = ghErrorSuffixRE.ReplaceAllString(part, "")
+			if ghErrorReviewRE.MatchString(part) && strings.Contains(strings.ToLower(part), "own pull request") {
+				part = ghErrorReviewRE.ReplaceAllString(part, "")
+			}
+			parts = append(parts, part)
+		}
+	}
+	if len(parts) == 0 {
+		return "Command failed"
+	}
+	if len(parts) > 2 {
+		parts = []string{parts[0], parts[len(parts)-1]}
+	}
+	out := strings.Join(parts, ". ")
+	runes := []rune(out)
+	runes[0] = unicode.ToUpper(runes[0])
+	return string(runes)
+}
+
 func (r ghRunner) run(args ...string) ([]byte, error) {
 	cmd := exec.Command(r.Bin, args...)
 	var stdout, stderr bytes.Buffer
@@ -249,7 +319,7 @@ func (r ghRunner) run(args ...string) ([]byte, error) {
 		if detail == "" {
 			detail = err.Error()
 		}
-		return stdout.Bytes(), fmt.Errorf("gh %s: %s", strings.Join(args, " "), detail)
+		return stdout.Bytes(), fmt.Errorf("%s", shortGHDetail(detail))
 	}
 	return stdout.Bytes(), nil
 }
