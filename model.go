@@ -832,6 +832,9 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	s := k.String()
 
 	if s == "ctrl+c" {
+		if m.view == viewPR {
+			return m.backToPRList()
+		}
 		return m, tea.Quit
 	}
 
@@ -889,11 +892,9 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.openForm(formRepo)
 	case "ctrl+r":
 		return m.syncComments()
-	case "p", "esc":
+	case "p", "esc", "l":
 		if m.view == viewPR {
-			m.view = viewPRs
-			m.applySize()
-			m.rebuild()
+			return m.backToPRList()
 		}
 		return m, nil
 	case "r", "f5":
@@ -1844,6 +1845,23 @@ func isNoReviewCommentError(err error) bool {
 	return strings.Contains(s, "could not comment") && strings.Contains(s, "pull request review")
 }
 
+func (m model) backToPRList() (tea.Model, tea.Cmd) {
+	m.confirm = confirmState{kind: confirmNone}
+	m.view = viewPRs
+	m.selectedPR = nil
+	m.commentView.open = false
+	m.loading = false
+	m.applySize()
+	m.rebuild()
+	if len(m.prs) == 0 {
+		m.loading = true
+		m.status = "Loading pull requests…"
+		return m, m.loadPRs()
+	}
+	m.status = "Back to PR list"
+	return m, nil
+}
+
 func (m model) finishSubmit() (tea.Model, tea.Cmd) {
 	m.quitAfterSubmit = false
 	m.quitSubmitEvent = ""
@@ -2421,7 +2439,11 @@ func (m *model) prListContent() (string, []int) {
 	var b strings.Builder
 	var lines []int
 	if len(m.visiblePRs) == 0 {
-		b.WriteString(hintStyle.Render("No pull requests found. Press R to change repository or s to change state."))
+		if m.loading && len(m.prs) == 0 {
+			b.WriteString(hintStyle.Render("Loading pull requests…"))
+		} else {
+			b.WriteString(hintStyle.Render("No pull requests found. Press R to change repository or s to change state."))
+		}
 		return b.String(), lines
 	}
 	for pos, idx := range m.visiblePRs {
@@ -3337,9 +3359,9 @@ func (m model) renderFooter() string {
 	if m.view == viewPRs {
 		keys = "j/k move • enter open • / filter • s state • R repo • r refresh • ? help • q quit"
 	} else if m.tab == tabOverview {
-		keys = "1 overview • 2 diff • q " + m.quitHint() + " • ctrl+r sync • w browser • p back"
+		keys = "1 overview • 2 diff • q " + m.quitHint() + " • ctrl+r sync • w browser • l/p/ctrl+c back"
 	} else {
-		keys = "j/k select • drag/shift-click range • enter/c comment • click 🗨 view • s split/unified • t start • q " + m.quitHint() + " • ctrl+r sync • w browser • p back"
+		keys = "j/k select • drag/shift-click range • enter/c comment • click 🗨 view • s split/unified • t start • q " + m.quitHint() + " • ctrl+r sync • w browser • l/p/ctrl+c back"
 	}
 	return status + "\n" + hintStyle.Render(keys)
 }
@@ -3537,7 +3559,7 @@ func (m model) renderConfirm() string {
 		b.WriteString(keyStyle.Render("  1") + "  Comment\n")
 		b.WriteString(keyStyle.Render("  2") + "  Approve\n")
 		b.WriteString(keyStyle.Render("  3") + "  Request changes\n\n")
-		b.WriteString(hintStyle.Render("1/2/3: submit and quit • esc/q: cancel • ctrl+c: quit now"))
+		b.WriteString(hintStyle.Render("1/2/3: submit • l/p/esc/ctrl+c: back without review • q: cancel"))
 		return modalStyle.Render(b.String())
 	}
 	b.WriteString(hintStyle.Render("y/enter: confirm • n/esc: cancel"))
@@ -3548,7 +3570,7 @@ func (m model) renderHelp() string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render("Keyboard reference") + "\n\n")
 	b.WriteString(keyStyle.Render("Global") + "\n")
-	b.WriteString("  ctrl+c      quit immediately\n  q           quit (PR detail: choose review event, then " + m.quitHint() + ")\n  ?           help\n  r / F5      refresh\n  ctrl+r      sync comments\n  R           change repository\n  p / esc     back to PR list\n\n")
+	b.WriteString("  ctrl+c      quit from PR list; back to PR list from PR detail\n  q           quit (PR detail: choose review event, then " + m.quitHint() + ")\n  ?           help\n  r / F5      refresh\n  ctrl+r      sync comments\n  R           change repository\n  p / esc     back to PR list\n\n")
 	b.WriteString(keyStyle.Render("Pull requests") + "\n")
 	b.WriteString("  j/k, ↑/↓   move\n  g / G      first / last\n  enter      open PR\n  /          filter\n  s          cycle open/closed/all\n\n")
 	b.WriteString(keyStyle.Render("PR detail tabs") + "\n")
@@ -3560,7 +3582,7 @@ func (m model) renderHelp() string {
 	b.WriteString(keyStyle.Render("Comment box") + "\n")
 	b.WriteString("  click 🗨   open comments for a diff line\n  [ Reply ] / r  reply to that thread\n  esc / enter    close\n\n")
 	b.WriteString(keyStyle.Render("Review controls") + "\n")
-	b.WriteString("  t          start / resume pending review\n  q          submit COMMENT / APPROVE / REQUEST_CHANGES, then " + m.quitHint() + "\n  S          submit COMMENT review without quitting\n  ctrl+r     sync comments from GitHub\n\n")
+	b.WriteString("  t          start / resume pending review\n  q          submit COMMENT / APPROVE / REQUEST_CHANGES, then " + m.quitHint() + "\n  l / p / esc  back to PR list without reviewing\n  ctrl+c     back to PR list without reviewing\n  S          submit COMMENT review without quitting\n  ctrl+r     sync comments from GitHub\n\n")
 	b.WriteString(hintStyle.Render("Press ? or esc to close"))
 	return modalStyle.Render(b.String())
 }

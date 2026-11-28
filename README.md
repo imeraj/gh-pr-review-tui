@@ -67,12 +67,12 @@ Flags:
 
 | Key | Action |
 | --- | --- |
-| `ctrl+c` | quit immediately |
+| `ctrl+c` | quit from PR list; back to PR list from PR detail |
 | `q` | quit; in PR detail, first choose a review event to submit |
 | `?` | help |
 | `r`, `F5` | refresh |
 | `R` | change repository |
-| `p`, `esc` | back to PR list |
+| `l`, `p`, `esc` | back to PR list from PR detail |
 
 ### Pull request list
 
@@ -95,6 +95,7 @@ Flags:
 | `S` | submit a `COMMENT` review without quitting |
 | `ctrl+r` | reload PR data and comments from GitHub |
 | `w` | open the PR in a browser |
+| `l`, `p`, `esc`, `ctrl+c` | back to the PR list without reviewing |
 
 `3` is intentionally unused; there is no Threads tab.
 
@@ -133,7 +134,8 @@ If the app was launched without a PR argument, it returns to the PR list and
 refreshes it after submission. If it was launched directly into a PR (`-pr` or a
 PR URL), it quits after submission. Choosing **Comment** with no comments to
 submit is treated as a no-op: it returns to the PR list without showing an
-error. `esc`/`q` cancels the prompt; `ctrl+c` exits without submitting.
+error. To leave without reviewing, press `l`, `p`, `esc`, or `ctrl+c` in PR
+detail. `ctrl+c` from the PR list quits the app.
 
 ### Diff tab
 

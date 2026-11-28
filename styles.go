@@ -13,6 +13,7 @@ var (
 	green   = lipgloss.Color("114")
 	yellow  = lipgloss.Color("214")
 	red     = lipgloss.Color("203")
+	white   = lipgloss.Color("15")
 	muted   = lipgloss.Color("244")
 	borderC = lipgloss.Color("238")
 
@@ -32,16 +33,16 @@ var (
 	tabActive = lipgloss.NewStyle().Bold(true).Foreground(accent).Background(lipgloss.Color("235")).Padding(0, 2)
 	tabIdle   = lipgloss.NewStyle().Foreground(muted).Padding(0, 2)
 
-	selectedMark = lipgloss.NewStyle().Foreground(accent).Bold(true).Render("▸")
+	selectedMark = lipgloss.NewStyle().Foreground(white).Bold(true).Render("▸")
 	plainMark    = " "
 
 	// Diff gutters use icons instead of shading the whole line. The comment
 	// marker is two cells wide so the gutter stays aligned for every state.
-	// A text-presentation bubble keeps the terminal's foreground color; the
+	// A text-presentation bubble keeps a predictable single-cell width; the
 	// emoji 💬 renders white (or double-width) in many terminals.
 	commentGlyph     = "🗨︎"
-	diffSelectedMark = lipgloss.NewStyle().Foreground(accent).Bold(true).Render("▸")
-	diffCommentMark  = lipgloss.NewStyle().Foreground(accent).Bold(true).Render(commentGlyph + " ")
+	diffSelectedMark = lipgloss.NewStyle().Foreground(white).Bold(true).Render("▸")
+	diffCommentMark  = lipgloss.NewStyle().Foreground(white).Bold(true).Render(commentGlyph + " ")
 
 	badgeResolved   = lipgloss.NewStyle().Foreground(green).Render("resolved")
 	badgeUnresolved = lipgloss.NewStyle().Foreground(yellow).Render("unresolved")
