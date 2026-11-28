@@ -8,7 +8,9 @@ import (
 )
 
 var (
-	accent  = lipgloss.Color("205")
+	// Soft steel blue replaces the old hot pink/magenta accent. It keeps
+	// headings and links visible without dominating diffs or comment overlays.
+	accent  = lipgloss.Color("110")
 	blue    = lipgloss.Color("75")
 	green   = lipgloss.Color("114")
 	yellow  = lipgloss.Color("214")

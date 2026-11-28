@@ -17,7 +17,6 @@ make install    # installs to ~/.local/bin by default
 ```
 
 Requires Go 1.22+, `gh` (logged in), and the `agynio/gh-pr-review` extension.
-Only source code is tracked; build output under `bin/` is ignored.
 
 ## Run
 
