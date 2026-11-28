@@ -1815,6 +1815,7 @@ func (m model) backToPRList() (tea.Model, tea.Cmd) {
 	m.selectedPR = nil
 	m.media = nil
 	m.commentView.open = false
+	m.err = nil
 	m.loading = false
 	m.applySize()
 	m.rebuild()
