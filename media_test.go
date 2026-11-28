@@ -25,46 +25,9 @@ func forceKittyMedia(t *testing.T) {
 	t.Setenv("TERMIMG_BYPASS_DETECTION", "kitty")
 }
 
-func forceSixelMedia(t *testing.T) {
-	t.Helper()
-	t.Setenv("GH_PR_REVIEW_TUI_IMAGE_PROTOCOL", "sixel")
-}
-
 func forceNoNativeMedia(t *testing.T) {
 	t.Helper()
 	t.Setenv("GH_PR_REVIEW_TUI_IMAGE_PROTOCOL", "off")
-}
-
-func clearMediaTerminalHints(t *testing.T) {
-	t.Helper()
-	for _, key := range []string{
-		"GH_PR_REVIEW_TUI_IMAGE_PROTOCOL", "REX_BLOCK", "REX_SESSION", "REX_SERVER",
-		"TERM_PROGRAM", "GHOSTTY_RESOURCES_DIR", "KITTY_WINDOW_ID",
-	} {
-		t.Setenv(key, "")
-	}
-}
-
-func TestNativeMediaProtocolDetection(t *testing.T) {
-	clearMediaTerminalHints(t)
-	t.Setenv("TERM", "xterm-256color")
-
-	t.Setenv("REX_BLOCK", "block:1")
-	if got := nativeMediaProtocol(); got != mediaProtocolKitty {
-		t.Fatalf("Rex protocol = %q, want kitty", got)
-	}
-
-	t.Setenv("REX_BLOCK", "")
-	t.Setenv("TERM", "foot")
-	if got := nativeMediaProtocol(); got != mediaProtocolSixel {
-		t.Fatalf("foot protocol = %q, want sixel", got)
-	}
-
-	t.Setenv("GH_PR_REVIEW_TUI_IMAGE_PROTOCOL", "off")
-	t.Setenv("TERM", "foot")
-	if got := nativeMediaProtocol(); got != mediaProtocolOff {
-		t.Fatalf("override protocol = %q, want off", got)
-	}
 }
 
 func TestExtractMediaURLs(t *testing.T) {
@@ -120,24 +83,6 @@ func TestRenderKittyPreviewUsesNativeGraphics(t *testing.T) {
 	}
 }
 
-func TestRenderSixelPreviewUsesNativeGraphics(t *testing.T) {
-	forceSixelMedia(t)
-	img := image.NewRGBA(image.Rect(0, 0, 80, 40))
-	out, rows, err := renderSixelPreview(img, 40)
-	if err != nil {
-		t.Fatalf("sixel preview: %v", err)
-	}
-	if !strings.HasPrefix(out, "\x1bP") || !strings.HasSuffix(out, "\x1b\\") {
-		t.Fatalf("preview is not a sixel DCS: %q", out)
-	}
-	if strings.Contains(out, "\n") {
-		t.Fatal("sixel preview should not contain newlines")
-	}
-	if rows < 4 || rows > maxMediaRows {
-		t.Fatalf("sixel rows = %d, want 4..%d", rows, maxMediaRows)
-	}
-}
-
 func testMP4Bytes(t *testing.T) []byte {
 	t.Helper()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
@@ -189,15 +134,15 @@ func TestMediaPreviewDetectsVideoByContent(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	rendered := renderMediaPreview(srv.URL+"/clip", 20, "")
-	if rendered.Err != nil {
-		t.Fatalf("video preview failed: %v", rendered.Err)
+	preview, kind, err := renderMediaPreview(srv.URL+"/clip", 20, "")
+	if err != nil {
+		t.Fatalf("video preview failed: %v", err)
 	}
-	if rendered.Kind != "video" {
-		t.Fatalf("detected kind = %q, want video", rendered.Kind)
+	if kind != "video" {
+		t.Fatalf("detected kind = %q, want video", kind)
 	}
-	if !strings.Contains(rendered.Preview, "\x1b_G") || !strings.Contains(rendered.Preview, termimg.PLACEHOLDER_CHAR) {
-		t.Fatalf("video preview missing native graphics: %q", rendered.Preview)
+	if !strings.Contains(preview, "\x1b_G") || !strings.Contains(preview, termimg.PLACEHOLDER_CHAR) {
+		t.Fatalf("video preview missing native graphics: %q", preview)
 	}
 }
 
@@ -442,46 +387,6 @@ func TestMediaActionClickOpensBrowser(t *testing.T) {
 	}
 	if string(data) != mediaURL {
 		t.Fatalf("opened URL = %q, want %q", string(data), mediaURL)
-	}
-}
-
-func TestSixelPreviewClickRegionReservesRows(t *testing.T) {
-	forceSixelMedia(t)
-	mediaURL := "https://example.com/cat.jpg"
-	img := image.NewRGBA(image.Rect(0, 0, 80, 40))
-	preview, rows, err := renderSixelPreview(img, 40)
-	if err != nil {
-		t.Fatalf("sixel preview: %v", err)
-	}
-	r, _ := fakeRunner(t)
-	m := newModel(r, 42)
-	m, _ = step(m, tea.WindowSizeMsg{Width: 120, Height: 40})
-	m.view = viewPR
-	m.tab = tabOverview
-	m.selectedPR = &PR{Number: 42, Title: "Fix parser", Body: "Screenshot: " + mediaURL}
-	m.media = []mediaItem{{
-		URL:      mediaURL,
-		Kind:     "image",
-		Protocol: mediaProtocolSixel,
-		Width:    40,
-		Rows:     rows,
-		Preview:  preview,
-	}}
-
-	content, regions := m.overviewContentWithRegions()
-	if len(regions) < 2 {
-		t.Fatalf("media regions = %+v, want label and preview", regions)
-	}
-	previewRegion := regions[1]
-	if previewRegion.rows != rows {
-		t.Fatalf("preview region rows = %d, want %d", previewRegion.rows, rows)
-	}
-	if got := strings.Count(strings.Split(content, "\nMedia\n")[0], "\n"); got < rows {
-		t.Fatalf("content reserved %d rows, want at least %d", got, rows)
-	}
-	y := m.viewportTop() - m.detailViewport.YOffset + previewRegion.line + rows - 1
-	if got := m.linkAtOverview(previewRegion.start+1, y); got != mediaURL {
-		t.Fatalf("linkAtOverview on sixel preview = %q, want %q", got, mediaURL)
 	}
 }
 
