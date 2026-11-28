@@ -91,7 +91,7 @@ Flags:
 | `1`, `2` | Overview / Diff tab |
 | `tab` | switch to the other tab |
 | `t` | start / resume pending review |
-| `q` | submit a review event, then quit |
+| `q` | submit a review event, then return to the PR list or quit |
 | `S` | submit a `COMMENT` review without quitting |
 | `ctrl+r` | reload PR data and comments from GitHub |
 | `w` | open the PR in a browser |
@@ -117,10 +117,10 @@ picture, refreshed whenever the PR detail loads and on `ctrl+r`:
 Check apps such as Datadog appear only when they report a GitHub check, status,
 or annotation. The TUI does not need Datadog credentials.
 
-### Quit review choices
+### Review submission
 
 Pressing `q` in PR detail opens three options that submit the pending review to
-GitHub and then quit:
+GitHub:
 
 | Key | Event |
 | --- | --- |
@@ -128,7 +128,10 @@ GitHub and then quit:
 | `2` | Approve |
 | `3` | Request changes |
 
-`esc`/`q` cancels the prompt; `ctrl+c` exits without submitting.
+If the app was launched without a PR argument, it returns to the PR list and
+refreshes it after submission. If it was launched directly into a PR (`-pr` or a
+PR URL), it quits after submission. `esc`/`q` cancels the prompt; `ctrl+c` exits
+without submitting.
 
 ### Diff tab
 

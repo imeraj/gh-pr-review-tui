@@ -601,6 +601,50 @@ func TestQuitOffersReviewEvents(t *testing.T) {
 	}
 }
 
+func TestReviewSubmitReturnsToPRListWithoutPRArgument(t *testing.T) {
+	r, log := fakeRunner(t)
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.view = viewPR
+	m.selectedPR = &PR{Number: 42, Title: "Fix parser"}
+	m.pendingReviewID = "PRR_1"
+
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	m, cmd := step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	if cmd == nil {
+		t.Fatal("review event did not start a submit")
+	}
+	msg, ok := cmd().(doneMsg)
+	if !ok || msg.err != nil || msg.label != "Submit review" {
+		t.Fatalf("submit result = %+v", msg)
+	}
+	m, nextCmd := step(m, msg)
+	if m.view != viewPRs {
+		t.Fatalf("view after submit = %v, want PR list", m.view)
+	}
+	if m.pendingReviewID != "" || m.quitAfterSubmit || m.quitSubmitEvent != "" {
+		t.Fatalf("submit state not cleared: review=%q quit=%v event=%q", m.pendingReviewID, m.quitAfterSubmit, m.quitSubmitEvent)
+	}
+	if nextCmd == nil {
+		t.Fatal("returning to PR list did not refresh it")
+	}
+	result := nextCmd()
+	if _, ok := result.(tea.QuitMsg); ok {
+		t.Fatal("submit without a PR argument quit the app")
+	}
+	prsMsg, ok := result.(prsMsg)
+	if !ok || prsMsg.err != nil {
+		t.Fatalf("PR list refresh result = %+v", result)
+	}
+	m, _ = step(m, prsMsg)
+	if len(m.prs) != 1 || m.prs[0].Number != 42 {
+		t.Fatalf("PR list after submit = %+v", m.prs)
+	}
+	if got := readLog(t, log); !strings.Contains(got, "pr list --json") {
+		t.Fatalf("PR list was not reloaded: %s", got)
+	}
+}
+
 func TestDiffHasNoSideKeys(t *testing.T) {
 	r, _ := fakeRunner(t)
 	m := newModel(r, 42)
