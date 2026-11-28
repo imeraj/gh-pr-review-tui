@@ -289,7 +289,7 @@ type model struct {
 var prStates = []string{"open", "closed", "all"}
 
 var (
-	ansiEscapeRE = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[A-Za-z]|_[^\x1b]*(?:\x1b\\)?|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
+	ansiEscapeRE = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[A-Za-z]|_[^\x1b]*(?:\x1b\\)?|P[^\x1b]*(?:\x1b\\)?|[78]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
 	urlRE        = regexp.MustCompile(`https?://[^\s<>"']+`)
 )
 

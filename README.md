@@ -121,12 +121,13 @@ immediately with a loading indicator while GitHub data is fetched concurrently;
 Check apps such as Datadog appear only when they report a GitHub check, status,
 or annotation. The TUI does not need Datadog credentials.
 
-Image previews use native terminal graphics (Kitty protocol in Ghostty, Kitty,
-WezTerm and rio) and scroll with the Overview text. Media is detected from the
-linked bytes, so extensionless GitHub attachments work too. Videos show a
-first-frame poster when `ffmpeg` is available; playback opens in the browser.
-Other terminals show a clickable `[ Open image ]` / `[ Play video ]` card. Set
-`GH_PR_REVIEW_TUI_IMAGE_PROTOCOL=off` to disable native images.
+Image previews use native terminal graphics and scroll with the Overview text:
+Kitty protocol in Ghostty, Kitty, WezTerm, rio and Rex, and Sixel in foot. Media
+is detected from the linked bytes, so extensionless GitHub attachments work too.
+Videos show a first-frame poster when `ffmpeg` is available; playback opens in
+the browser. Other terminals show a clickable `[ Open image ]` / `[ Play video ]`
+card. Set `GH_PR_REVIEW_TUI_IMAGE_PROTOCOL=kitty`, `sixel`, or `off` to override
+detection.
 
 ### Review submission
 

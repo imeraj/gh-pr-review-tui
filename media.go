@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,7 +35,10 @@ const (
 	mediaProbeBytes    = 512 << 10
 
 	mediaProtocolKitty = "kitty"
+	mediaProtocolSixel = "sixel"
 	mediaProtocolOff   = "off"
+	mediaCellWidthPx   = 8
+	mediaCellHeightPx  = 16
 )
 
 var (
@@ -56,13 +60,22 @@ func init() {
 // terminal preview. Native previews are generated asynchronously so opening a
 // PR does not wait for image downloads.
 type mediaItem struct {
-	URL     string
-	Kind    string
-	Width   int
-	Rows    int
-	Loading bool
-	Preview string
-	Err     error
+	URL      string
+	Kind     string
+	Protocol string
+	Width    int
+	Rows     int
+	Loading  bool
+	Preview  string
+	Err      error
+}
+
+type renderedMedia struct {
+	Preview  string
+	Kind     string
+	Protocol string
+	Rows     int
+	Err      error
 }
 
 type mediaMsg struct {
@@ -81,39 +94,93 @@ type mediaRegion struct {
 }
 
 func configureNativeMedia() {
-	if nativeMediaProtocol() == mediaProtocolKitty {
-		ensureTermimgBypass()
+	protocol := nativeMediaProtocol()
+	if protocol != mediaProtocolOff {
+		ensureTermimgBypass(protocol)
 	}
 }
 
 // nativeMediaProtocol avoids terminal capability queries while Bubble Tea owns
-// stdin. Ghostty, Kitty, WezTerm and rio all speak the Kitty graphics protocol.
-// GH_PR_REVIEW_TUI_IMAGE_PROTOCOL can force kitty or off.
+// stdin. Ghostty, Kitty, WezTerm, rio and Rex speak Kitty graphics; foot speaks
+// Sixel. GH_PR_REVIEW_TUI_IMAGE_PROTOCOL can force kitty, sixel, or off.
 func nativeMediaProtocol() string {
 	override := strings.ToLower(strings.TrimSpace(os.Getenv("GH_PR_REVIEW_TUI_IMAGE_PROTOCOL")))
 	switch override {
-	case "kitty":
+	case mediaProtocolKitty:
 		return mediaProtocolKitty
-	case "off":
+	case mediaProtocolSixel:
+		return mediaProtocolSixel
+	case mediaProtocolOff:
 		return mediaProtocolOff
 	case "", "auto":
 	default:
 		return mediaProtocolOff
 	}
+	if os.Getenv("REX_BLOCK") != "" || os.Getenv("REX_SESSION") != "" || os.Getenv("REX_SERVER") != "" {
+		return mediaProtocolKitty
+	}
 	switch strings.ToLower(os.Getenv("TERM_PROGRAM")) {
-	case "ghostty", "wezterm", "rio", "kitty", "kitty.app":
+	case "ghostty", "wezterm", "rio", "kitty", "kitty.app", "rex":
 		return mediaProtocolKitty
 	}
 	if os.Getenv("GHOSTTY_RESOURCES_DIR") != "" || os.Getenv("KITTY_WINDOW_ID") != "" ||
 		strings.Contains(strings.ToLower(os.Getenv("TERM")), "kitty") {
 		return mediaProtocolKitty
 	}
+	if strings.Contains(strings.ToLower(os.Getenv("TERM")), "foot") ||
+		terminalAncestorIs("foot", "footclient") {
+		return mediaProtocolSixel
+	}
 	return mediaProtocolOff
 }
 
-func ensureTermimgBypass() {
+// terminalAncestorIs looks past shells and terminal multiplexers. For example,
+// a TUI launched from a shell inside foot has TERM=xterm-256color, but its
+// ancestor process is still foot, which supports Sixel.
+func terminalAncestorIs(names ...string) bool {
+	wanted := make(map[string]bool, len(names))
+	for _, name := range names {
+		wanted[strings.ToLower(name)] = true
+	}
+	pid, ok := parentPID(os.Getpid())
+	if !ok {
+		return false
+	}
+	for depth := 0; depth < 16 && pid > 1; depth++ {
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
+		if err == nil && wanted[strings.ToLower(strings.TrimSpace(string(data)))] {
+			return true
+		}
+		next, ok := parentPID(pid)
+		if !ok || next == pid {
+			return false
+		}
+		pid = next
+	}
+	return false
+}
+
+func parentPID(pid int) (int, bool) {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, false
+	}
+	text := string(data)
+	end := strings.LastIndex(text, ")")
+	if end < 0 {
+		return 0, false
+	}
+	fields := strings.Fields(text[end+1:])
+	if len(fields) < 2 {
+		return 0, false
+	}
+	parent, err := strconv.Atoi(fields[1])
+	return parent, err == nil && parent > 0
+}
+
+func ensureTermimgBypass(protocol string) {
 	termimgBypassOnce.Do(func() {
-		_ = os.Setenv("TERMIMG_BYPASS_DETECTION", mediaProtocolKitty)
+		_ = os.Setenv("TERMIMG_BYPASS_DETECTION", protocol)
 	})
 }
 
@@ -323,14 +390,29 @@ func (m model) writeMediaPreviews(b *strings.Builder, body string, width int) []
 			b.WriteString(hintStyle.Render("  Click to open the media in your browser.") + "\n")
 			continue
 		}
-		lines := strings.Split(item.Preview, "\n")
-		b.WriteString(indentLines(lines, "  ", width))
-		cols := lipgloss.Width(lines[0])
+		var cols, rows int
+		if item.Protocol == mediaProtocolSixel {
+			// Foot places the cursor on the image's last row after a sixel.
+			// The first newline moves past the image; the remaining newlines
+			// reserve viewport lines, and DECRC restores the cursor so text is
+			// not pushed down by the reserved lines.
+			rows = max(2, item.Rows)
+			cols = clamp(width, 1, width)
+			b.WriteString("  " + item.Preview + "\n\x1b7" + strings.Repeat("\n", rows-2) + "\x1b8")
+		} else {
+			lines := strings.Split(item.Preview, "\n")
+			b.WriteString(indentLines(lines, "  ", width))
+			cols = lipgloss.Width(lines[0])
+			rows = len(lines)
+		}
+		if rows < 1 {
+			rows = 1
+		}
 		regions = append(regions, mediaRegion{
 			line:  line + 1,
 			start: 2,
 			end:   2 + clamp(cols, 1, width) - 1,
-			rows:  len(lines),
+			rows:  rows,
 			url:   item.URL,
 		})
 	}
@@ -374,20 +456,23 @@ func (m model) loadMedia(urls []string) tea.Cmd {
 				if !ok {
 					return
 				}
-				preview, detected, err := renderMediaPreview(raw, width, token)
-				if detected != "" {
-					kind = detected
+				rendered := renderMediaPreview(raw, width, token)
+				if rendered.Kind != "" {
+					kind = rendered.Kind
 				}
-				item := mediaItem{URL: raw, Kind: kind, Width: width, Loading: true}
-				item.Preview = preview
-				item.Err = err
-				if preview != "" {
-					item.Rows = strings.Count(preview, "\n") + 1
-				} else {
-					item.Rows = 1
+				rows := rendered.Rows
+				if rows < 1 {
+					rows = 1
 				}
-				item.Loading = false
-				results[i] = item
+				results[i] = mediaItem{
+					URL:      raw,
+					Kind:     kind,
+					Protocol: rendered.Protocol,
+					Width:    width,
+					Rows:     rows,
+					Preview:  rendered.Preview,
+					Err:      rendered.Err,
+				}
 			}()
 		}
 		wg.Wait()
@@ -514,26 +599,45 @@ func mediaAuthToken() string {
 	return strings.TrimSpace(string(out))
 }
 
-// renderMediaPreview downloads and decodes media, then renders it as a native
-// terminal image. In terminals without graphics support the clickable action
-// label is enough, so no ANSI art is emitted.
-func renderMediaPreview(raw string, width int, token string) (string, string, error) {
+// renderMediaPreview downloads and decodes media, then renders it with the
+// terminal's native graphics protocol. In terminals without graphics support
+// the clickable action label is enough, so no ANSI art is emitted.
+func renderMediaPreview(raw string, width int, token string) renderedMedia {
 	data, err := downloadMedia(raw, token)
 	if err != nil {
-		return "", mediaKind(raw), err
+		return renderedMedia{Kind: mediaKind(raw), Err: err}
 	}
 	img, kind, err := decodeMediaImage(data, raw, width)
 	if err != nil || img == nil {
-		return "", mediaKind(raw), nil
+		return renderedMedia{Kind: mediaKind(raw)}
 	}
-	if nativeMediaProtocol() != mediaProtocolKitty {
-		return "", kind, nil
+	protocol := nativeMediaProtocol()
+	switch protocol {
+	case mediaProtocolKitty:
+		out, err := renderKittyPreview(img, raw, width)
+		if err != nil {
+			return renderedMedia{Kind: kind}
+		}
+		return renderedMedia{
+			Preview:  out,
+			Kind:     kind,
+			Protocol: protocol,
+			Rows:     strings.Count(out, "\n") + 1,
+		}
+	case mediaProtocolSixel:
+		out, rows, err := renderSixelPreview(img, width)
+		if err != nil {
+			return renderedMedia{Kind: kind}
+		}
+		return renderedMedia{
+			Preview:  out,
+			Kind:     kind,
+			Protocol: protocol,
+			Rows:     rows,
+		}
+	default:
+		return renderedMedia{Kind: kind}
 	}
-	out, err := renderKittyPreview(img, raw, width)
-	if err != nil {
-		return "", kind, nil
-	}
-	return out, kind, nil
 }
 
 func decodeMediaImage(data []byte, raw string, width int) (image.Image, string, error) {
@@ -628,7 +732,7 @@ func renderKittyPreview(img image.Image, raw string, width int) (string, error) 
 	}
 	cols := clamp(width, 12, defaultPreviewCol)
 	rows := previewRows(img, cols)
-	ensureTermimgBypass()
+	ensureTermimgBypass(mediaProtocolKitty)
 	out, err := termimg.New(img).
 		Protocol(termimg.Kitty).
 		Size(cols, rows).
@@ -645,6 +749,33 @@ func renderKittyPreview(img image.Image, raw string, width int) (string, error) 
 		return "", fmt.Errorf("unexpected Kitty render output")
 	}
 	return out, nil
+}
+
+// renderSixelPreview renders a native sixel for foot. The escape sequence has
+// no visible width of its own, so the caller uses rows to reserve the right
+// amount of viewport space and to keep the preview clickable.
+func renderSixelPreview(img image.Image, width int) (string, int, error) {
+	bounds := img.Bounds()
+	if bounds.Empty() || width <= 0 {
+		return "", 0, fmt.Errorf("empty image")
+	}
+	cols := clamp(width, 12, defaultPreviewCol)
+	rows := previewRows(img, cols)
+	ensureTermimgBypass(mediaProtocolSixel)
+	out, err := termimg.New(img).
+		Protocol(termimg.Sixel).
+		WidthPixels(cols * mediaCellWidthPx).
+		HeightPixels(rows * mediaCellHeightPx).
+		Scale(termimg.ScaleFit).
+		Render()
+	if err != nil {
+		return "", 0, err
+	}
+	out = strings.TrimRight(out, "\n")
+	if !strings.HasPrefix(out, "\x1bP") || !strings.HasSuffix(out, "\x1b\\") {
+		return "", 0, fmt.Errorf("unexpected sixel render output")
+	}
+	return out, rows, nil
 }
 
 // previewRows estimates terminal rows from the image aspect ratio, assuming a
