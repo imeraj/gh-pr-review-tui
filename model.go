@@ -832,9 +832,6 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	s := k.String()
 
 	if s == "ctrl+c" {
-		if m.view == viewPR {
-			return m.backToPRList()
-		}
 		return m, tea.Quit
 	}
 
@@ -892,7 +889,7 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.openForm(formRepo)
 	case "ctrl+r":
 		return m.syncComments()
-	case "p", "esc", "l":
+	case "l":
 		if m.view == viewPR {
 			return m.backToPRList()
 		}
@@ -1909,6 +1906,8 @@ func (m model) handleConfirmKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.beginQuitSubmit("APPROVE")
 		case "3":
 			return m.beginQuitSubmit("REQUEST_CHANGES")
+		case "l":
+			return m.backToPRList()
 		case "n", "esc", "q":
 			m.confirm = confirmState{kind: confirmNone}
 			m.status = "Cancelled"
@@ -3359,9 +3358,9 @@ func (m model) renderFooter() string {
 	if m.view == viewPRs {
 		keys = "j/k move • enter open • / filter • s state • R repo • r refresh • ? help • q quit"
 	} else if m.tab == tabOverview {
-		keys = "1 overview • 2 diff • q " + m.quitHint() + " • ctrl+r sync • w browser • l/p/ctrl+c back"
+		keys = "1 overview • 2 diff • q " + m.quitHint() + " • ctrl+r sync • w browser • l list"
 	} else {
-		keys = "j/k select • drag/shift-click range • enter/c comment • click 🗨 view • s split/unified • t start • q " + m.quitHint() + " • ctrl+r sync • w browser • l/p/ctrl+c back"
+		keys = "j/k select • drag/shift-click range • enter/c comment • click 🗨 view • s split/unified • t start • q " + m.quitHint() + " • ctrl+r sync • w browser • l list"
 	}
 	return status + "\n" + hintStyle.Render(keys)
 }
@@ -3559,7 +3558,7 @@ func (m model) renderConfirm() string {
 		b.WriteString(keyStyle.Render("  1") + "  Comment\n")
 		b.WriteString(keyStyle.Render("  2") + "  Approve\n")
 		b.WriteString(keyStyle.Render("  3") + "  Request changes\n\n")
-		b.WriteString(hintStyle.Render("1/2/3: submit • l/p/esc/ctrl+c: back without review • q: cancel"))
+		b.WriteString(hintStyle.Render("1/2/3: submit • l: back without review • q: cancel"))
 		return modalStyle.Render(b.String())
 	}
 	b.WriteString(hintStyle.Render("y/enter: confirm • n/esc: cancel"))
@@ -3570,7 +3569,7 @@ func (m model) renderHelp() string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render("Keyboard reference") + "\n\n")
 	b.WriteString(keyStyle.Render("Global") + "\n")
-	b.WriteString("  ctrl+c      quit from PR list; back to PR list from PR detail\n  q           quit (PR detail: choose review event, then " + m.quitHint() + ")\n  ?           help\n  r / F5      refresh\n  ctrl+r      sync comments\n  R           change repository\n  p / esc     back to PR list\n\n")
+	b.WriteString("  q           quit (PR detail: choose review event, then " + m.quitHint() + ")\n  ?           help\n  r / F5      refresh\n  ctrl+r      sync comments\n  R           change repository\n\n")
 	b.WriteString(keyStyle.Render("Pull requests") + "\n")
 	b.WriteString("  j/k, ↑/↓   move\n  g / G      first / last\n  enter      open PR\n  /          filter\n  s          cycle open/closed/all\n\n")
 	b.WriteString(keyStyle.Render("PR detail tabs") + "\n")
@@ -3582,7 +3581,7 @@ func (m model) renderHelp() string {
 	b.WriteString(keyStyle.Render("Comment box") + "\n")
 	b.WriteString("  click 🗨   open comments for a diff line\n  [ Reply ] / r  reply to that thread\n  esc / enter    close\n\n")
 	b.WriteString(keyStyle.Render("Review controls") + "\n")
-	b.WriteString("  t          start / resume pending review\n  q          submit COMMENT / APPROVE / REQUEST_CHANGES, then " + m.quitHint() + "\n  l / p / esc  back to PR list without reviewing\n  ctrl+c     back to PR list without reviewing\n  S          submit COMMENT review without quitting\n  ctrl+r     sync comments from GitHub\n\n")
+	b.WriteString("  t          start / resume pending review\n  q          submit COMMENT / APPROVE / REQUEST_CHANGES, then " + m.quitHint() + "\n  l          back to PR list without reviewing\n  S          submit COMMENT review without quitting\n  ctrl+r     sync comments from GitHub\n\n")
 	b.WriteString(hintStyle.Render("Press ? or esc to close"))
 	return modalStyle.Render(b.String())
 }

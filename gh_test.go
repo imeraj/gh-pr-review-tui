@@ -670,32 +670,49 @@ func TestLKeyReturnsToPRListWithoutSubmitting(t *testing.T) {
 	}
 }
 
-func TestCtrlCFromPRDetailReturnsToListAndFromListQuits(t *testing.T) {
-	r, _ := fakeRunner(t)
-	m := newModel(r, 42)
+func TestLKeyWorksFromQuitPrompt(t *testing.T) {
+	r, log := fakeRunner(t)
+	m := newModel(r, 0)
 	m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
 	m.view = viewPR
 	m.selectedPR = &PR{Number: 42, Title: "Fix parser"}
+	m.pendingReviewID = "PRR_1"
 
-	m, cmd := step(m, tea.KeyMsg{Type: tea.KeyCtrlC})
-	if m.view != viewPRs || m.selectedPR != nil {
-		t.Fatalf("ctrl+c from PR detail = view %v selected=%+v, want PR list", m.view, m.selectedPR)
+	m, _ = step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	m, cmd := step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
+	if m.view != viewPRs || m.selectedPR != nil || m.confirm.kind != confirmNone {
+		t.Fatalf("l from quit prompt = view %v selected=%+v confirm=%v, want PR list", m.view, m.selectedPR, m.confirm.kind)
 	}
 	if cmd == nil {
-		t.Fatal("ctrl+c from direct PR did not load PR list")
+		t.Fatal("l from quit prompt did not load PR list")
 	}
 	if _, ok := cmd().(prsMsg); !ok {
-		t.Fatal("ctrl+c from PR detail did not start a PR list refresh")
+		t.Fatal("l from quit prompt did not start a PR list refresh")
 	}
+	if _, err := os.Stat(log); err == nil {
+		if got := readLog(t, log); strings.Contains(got, "review --submit") {
+			t.Fatalf("l from quit prompt submitted a review: %s", got)
+		}
+	}
+}
 
-	list := newModel(r, 0)
-	list, _ = step(list, tea.WindowSizeMsg{Width: 100, Height: 30})
-	_, cmd = step(list, tea.KeyMsg{Type: tea.KeyCtrlC})
-	if cmd == nil {
-		t.Fatal("ctrl+c from PR list did not quit")
-	}
-	if _, ok := cmd().(tea.QuitMsg); !ok {
-		t.Fatal("ctrl+c from PR list did not produce tea.QuitMsg")
+func TestCtrlCQuitsFromDetailAndList(t *testing.T) {
+	r, _ := fakeRunner(t)
+	for _, m := range []model{
+		newModel(r, 42),
+		newModel(r, 0),
+	} {
+		m, _ = step(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+		if m.selectedPR != nil {
+			m.view = viewPR
+		}
+		_, cmd := step(m, tea.KeyMsg{Type: tea.KeyCtrlC})
+		if cmd == nil {
+			t.Fatal("ctrl+c did not quit")
+		}
+		if _, ok := cmd().(tea.QuitMsg); !ok {
+			t.Fatal("ctrl+c did not produce tea.QuitMsg")
+		}
 	}
 }
 
