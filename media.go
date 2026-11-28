@@ -86,26 +86,12 @@ func configureNativeMedia() {
 	}
 }
 
-// nativeMediaProtocol avoids terminal capability queries while Bubble Tea owns
-// stdin. Ghostty, Kitty, WezTerm and rio all speak the Kitty graphics protocol.
-// GH_PR_REVIEW_TUI_IMAGE_PROTOCOL can force kitty or off.
+// nativeMediaProtocol is off by default: media links get a clean clickable
+// card instead of terminal graphics that may render blank. Set
+// GH_PR_REVIEW_TUI_IMAGE_PROTOCOL=kitty to opt into Kitty graphics.
 func nativeMediaProtocol() string {
 	override := strings.ToLower(strings.TrimSpace(os.Getenv("GH_PR_REVIEW_TUI_IMAGE_PROTOCOL")))
-	switch override {
-	case "kitty":
-		return mediaProtocolKitty
-	case "off":
-		return mediaProtocolOff
-	case "", "auto":
-	default:
-		return mediaProtocolOff
-	}
-	switch strings.ToLower(os.Getenv("TERM_PROGRAM")) {
-	case "ghostty", "wezterm", "rio", "kitty", "kitty.app":
-		return mediaProtocolKitty
-	}
-	if os.Getenv("GHOSTTY_RESOURCES_DIR") != "" || os.Getenv("KITTY_WINDOW_ID") != "" ||
-		strings.Contains(strings.ToLower(os.Getenv("TERM")), "kitty") {
+	if override == mediaProtocolKitty {
 		return mediaProtocolKitty
 	}
 	return mediaProtocolOff

@@ -30,6 +30,17 @@ func forceNoNativeMedia(t *testing.T) {
 	t.Setenv("GH_PR_REVIEW_TUI_IMAGE_PROTOCOL", "off")
 }
 
+func TestNativeMediaIsOffByDefault(t *testing.T) {
+	t.Setenv("GH_PR_REVIEW_TUI_IMAGE_PROTOCOL", "")
+	t.Setenv("TERM_PROGRAM", "ghostty")
+	t.Setenv("GHOSTTY_RESOURCES_DIR", "/ghostty")
+	t.Setenv("KITTY_WINDOW_ID", "1")
+	t.Setenv("TERM", "xterm-kitty")
+	if got := nativeMediaProtocol(); got != mediaProtocolOff {
+		t.Fatalf("default protocol = %q, want off", got)
+	}
+}
+
 func TestExtractMediaURLs(t *testing.T) {
 	bodies := []string{
 		`Before: ![first](https://github.com/user-attachments/assets/abc.png "first")`,
