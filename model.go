@@ -289,7 +289,7 @@ type model struct {
 var prStates = []string{"open", "closed", "all"}
 
 var (
-	ansiEscapeRE = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+	ansiEscapeRE = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[A-Za-z]|_[^\x1b]*(?:\x1b\\)?|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
 	urlRE        = regexp.MustCompile(`https?://[^\s<>"']+`)
 )
 
@@ -675,19 +675,27 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = fmt.Sprintf("PR #%d loaded • %s", m.selectedPR.Number, m.filters.summary())
 		}
 		m.rebuild()
-		if urls := pendingMediaURLs(m.media); len(urls) > 0 {
+		if urls := m.mediaCandidatesToLoad(); len(urls) > 0 {
 			return m, m.loadMedia(urls)
 		}
 		return m, nil
 
 	case mediaMsg:
-		for _, updated := range msg.items {
-			for i := range m.media {
-				if m.media[i].URL == updated.URL {
-					m.media[i] = updated
-					break
-				}
+		inBody := make(map[string]bool)
+		for _, u := range extractMediaCandidates(m.mediaBodies()...) {
+			inBody[u] = true
+		}
+		width := mediaPreviewWidth(m.detailViewport.Width)
+		m.media = nil
+		for _, item := range msg.items {
+			if !inBody[item.URL] {
+				continue
 			}
+			// loadMedia only returns items whose bytes were identified as
+			// media, so keep them even when native rendering is disabled and
+			// only a clickable card is available.
+			item.Width = width
+			m.media = append(m.media, item)
 		}
 		m.rebuild()
 		return m, nil
@@ -1214,8 +1222,13 @@ func (m model) linkAtOverview(x, y int) string {
 	if m.view != viewPR || m.tab != tabOverview {
 		return ""
 	}
-	for _, region := range findLinks(m.overviewContent()) {
-		screenY := m.viewportTop() + region.line - m.detailViewport.YOffset
+	content, mediaRegions := m.overviewContentWithRegions()
+	rowOffset := m.viewportTop() - m.detailViewport.YOffset
+	if url := regionAt(mediaRegions, x, y, rowOffset, 0); url != "" {
+		return url
+	}
+	for _, region := range findLinks(content) {
+		screenY := rowOffset + region.line
 		if screenY < m.viewportTop() || screenY >= m.viewportBottom() {
 			continue
 		}
@@ -1230,9 +1243,12 @@ func (m model) linkAtComment(x, y int) string {
 	if !m.commentView.open {
 		return ""
 	}
-	box := m.renderCommentView()
+	box, mediaRegions := m.renderCommentViewWithRegions()
 	base := m.renderBase()
 	top := m.overlayY(len(strings.Split(box, "\n")), len(strings.Split(base, "\n")))
+	if url := regionAt(mediaRegions, x, y, top, 0); url != "" {
+		return url
+	}
 	for _, region := range findLinks(box) {
 		if y == top+region.line && x >= region.start && x <= region.end {
 			return region.url
@@ -2965,23 +2981,30 @@ func timelineLabel(e TimelineEvent) string {
 }
 
 func (m *model) overviewContent() string {
+	content, _ := m.overviewContentWithRegions()
+	return content
+}
+
+func (m *model) overviewContentWithRegions() (string, []mediaRegion) {
 	if m.selectedPR == nil {
-		return hintStyle.Render("No pull request selected.")
+		return hintStyle.Render("No pull request selected."), nil
 	}
 	pr := *m.selectedPR
 	if m.loading && strings.TrimSpace(pr.Title) == "" {
-		return hintStyle.Render(fmt.Sprintf("Loading PR #%d…", pr.Number))
+		return hintStyle.Render(fmt.Sprintf("Loading PR #%d…", pr.Number)), nil
 	}
 	width := m.detailViewport.Width - 4
 	if width < 20 {
 		width = 20
 	}
 	var b strings.Builder
+	var regions []mediaRegion
 	section := func(name string) {
 		b.WriteString("\n" + keyStyle.Render(name) + "\n")
 	}
 	writeWrapped := func(s string) {
 		b.WriteString(indentLines(wrapText(strings.TrimSpace(s), width), "  ", width))
+		regions = append(regions, m.writeMediaPreviews(&b, s, width)...)
 	}
 
 	title := fmt.Sprintf("#%d  %s", pr.Number, pr.Title)
@@ -3026,27 +3049,6 @@ func (m *model) overviewContent() string {
 		b.WriteString(hintStyle.Render("  No description provided."))
 	} else {
 		writeWrapped(body)
-	}
-
-	if len(m.media) > 0 {
-		section("Media")
-		for i, item := range m.media {
-			icon := "🖼"
-			if item.Kind == "video" {
-				icon = "🎬"
-			}
-			b.WriteString("  " + icon + " " + item.URL + "\n")
-			if item.Loading && item.Preview == "" {
-				b.WriteString(hintStyle.Render("  Rendering preview…") + "\n")
-			} else if item.Err != nil {
-				b.WriteString(hintStyle.Render("  Preview unavailable; click the link to open.") + "\n")
-			} else if item.Preview != "" {
-				b.WriteString(indentLines(strings.Split(item.Preview, "\n"), "  ", width))
-			}
-			if i < len(m.media)-1 {
-				b.WriteString("\n")
-			}
-		}
 	}
 
 	section("Reviews")
@@ -3244,7 +3246,7 @@ func (m *model) overviewContent() string {
 			b.WriteString("  " + timelineLabel(m.timeline[i]) + "\n")
 		}
 	}
-	return b.String()
+	return b.String(), regions
 }
 
 func (m *model) threadsContent() (string, []int) {
@@ -3456,12 +3458,18 @@ func (m model) overlayCommentBox(base string) string {
 }
 
 func (m model) renderCommentView() string {
+	view, _ := m.renderCommentViewWithRegions()
+	return view
+}
+
+func (m model) renderCommentViewWithRegions() (string, []mediaRegion) {
 	v := m.commentView
 	where := v.path
 	if v.line > 0 {
 		where += ":" + strconv.Itoa(v.line)
 	}
 	var b strings.Builder
+	var regions []mediaRegion
 	b.WriteString(keyStyle.Render("💬 "+where) + "\n")
 	b.WriteString("\n")
 	for i, c := range v.comments {
@@ -3481,6 +3489,7 @@ func (m model) renderCommentView() string {
 			width = 20
 		}
 		b.WriteString(indentLines(wrapText(c.Body, width), "  ", width))
+		regions = append(regions, m.writeMediaPreviews(&b, c.Body, width)...)
 	}
 	b.WriteString(syncButtonStyle.Render("[ Reply ]") + " " + hintStyle.Render("(or press r)") + "\n")
 	b.WriteString(hintStyle.Render("click links to open • click or esc/enter to close"))
@@ -3488,9 +3497,15 @@ func (m model) renderCommentView() string {
 	if width < 30 {
 		width = 30
 	}
-	box := simpleBoxStyle.Width(width).Render(b.String())
-	decorated, _ := decorateLinks(box)
-	return decorated
+	boxed := simpleBoxStyle.Width(width).Render(b.String())
+	// The box adds one border row and one border plus padding column.
+	for i := range regions {
+		regions[i].line++
+		regions[i].start += 2
+		regions[i].end += 2
+	}
+	decorated, _ := decorateLinks(boxed)
+	return decorated, regions
 }
 
 func (m model) overlayCommentView(base string) string {

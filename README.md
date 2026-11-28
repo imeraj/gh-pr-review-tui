@@ -112,18 +112,21 @@ immediately with a loading indicator while GitHub data is fetched concurrently;
 - legacy commit statuses and their target URLs
 - check-run output, summaries, and failing step annotations from `gh api`
 - posted inline and conversation comments, with author handles and bodies
-- a **Media** section for screenshots/videos linked from the description or
-  comments; images render inline when downloadable, and every item stays a
-  clickable link
+- screenshots and videos linked from the description or comments render inline
+  at the link; clicking the preview or its action label opens the original in
+  the browser
 - recent timeline activity (commits, labels, reviews, requests); conversation
   comments are not repeated here because they appear under **Posted comments**
 
 Check apps such as Datadog appear only when they report a GitHub check, status,
 or annotation. The TUI does not need Datadog credentials.
 
-Image previews are generated locally from GitHub-hosted media; unsupported
-formats fall back to the clickable link. Videos show a first-frame preview when
-`ffmpeg` is available, but playback still opens in the browser.
+Image previews use native terminal graphics (Kitty protocol in Ghostty, Kitty,
+WezTerm and rio) and scroll with the Overview text. Media is detected from the
+linked bytes, so extensionless GitHub attachments work too. Videos show a
+first-frame poster when `ffmpeg` is available; playback opens in the browser.
+Other terminals show a clickable `[ Open image ]` / `[ Play video ]` card. Set
+`GH_PR_REVIEW_TUI_IMAGE_PROTOCOL=off` to disable native images.
 
 ### Review submission
 

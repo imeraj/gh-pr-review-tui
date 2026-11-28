@@ -3,8 +3,8 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"hash/fnv"
 	"image"
-	"image/color"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
@@ -20,31 +20,46 @@ import (
 	"sync"
 	"time"
 
+	"github.com/blacktop/go-termimg"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 const (
-	maxMediaItems     = 6
-	maxMediaRows      = 7
-	maxMediaBytes     = 24 << 20
-	defaultPreviewCol = 36
+	maxMediaItems      = 6
+	maxMediaCandidates = 12
+	maxMediaRows       = 24
+	maxMediaBytes      = 24 << 20
+	defaultPreviewCol  = 72
+	mediaProbeBytes    = 512 << 10
+
+	mediaProtocolKitty = "kitty"
+	mediaProtocolOff   = "off"
 )
 
 var (
 	markdownImageRE = regexp.MustCompile(`!\[[^\]]*\]\(([^\s)]+)`)
 	htmlImageRE     = regexp.MustCompile(`(?i)<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']`)
 	bareMediaRE     = regexp.MustCompile(`(?i)https?://[^\s<>"')]+?\.(?:png|jpe?g|gif|webp|avif|bmp|svg|mp4|webm|mov|m4v)(?:\?[^\s<>"')]*)?`)
+	attachmentRE    = regexp.MustCompile(`https?://(?:private-user-images\.githubusercontent\.com|github\.com/user-attachments/assets)/[^\s<>"')]+`)
 
 	mediaHTTPClient = &http.Client{Timeout: 20 * time.Second}
+
+	termimgBypassOnce sync.Once
 )
 
+func init() {
+	configureNativeMedia()
+}
+
 // mediaItem is a media URL found in a PR description or comment plus its
-// terminal preview. The preview is rendered asynchronously so opening a PR
-// does not wait for image downloads.
+// terminal preview. Native previews are generated asynchronously so opening a
+// PR does not wait for image downloads.
 type mediaItem struct {
 	URL     string
 	Kind    string
 	Width   int
+	Rows    int
 	Loading bool
 	Preview string
 	Err     error
@@ -54,13 +69,72 @@ type mediaMsg struct {
 	items []mediaItem
 }
 
+// mediaRegion is a clickable area over an inline media preview. line is
+// relative to the content string, rows is the number of terminal rows, and
+// start/end are inclusive display columns.
+type mediaRegion struct {
+	line  int
+	start int
+	end   int
+	rows  int
+	url   string
+}
+
+func configureNativeMedia() {
+	if nativeMediaProtocol() == mediaProtocolKitty {
+		ensureTermimgBypass()
+	}
+}
+
+// nativeMediaProtocol avoids terminal capability queries while Bubble Tea owns
+// stdin. Ghostty, Kitty, WezTerm and rio all speak the Kitty graphics protocol.
+// GH_PR_REVIEW_TUI_IMAGE_PROTOCOL can force kitty or off.
+func nativeMediaProtocol() string {
+	override := strings.ToLower(strings.TrimSpace(os.Getenv("GH_PR_REVIEW_TUI_IMAGE_PROTOCOL")))
+	switch override {
+	case "kitty":
+		return mediaProtocolKitty
+	case "off":
+		return mediaProtocolOff
+	case "", "auto":
+	default:
+		return mediaProtocolOff
+	}
+	switch strings.ToLower(os.Getenv("TERM_PROGRAM")) {
+	case "ghostty", "wezterm", "rio", "kitty", "kitty.app":
+		return mediaProtocolKitty
+	}
+	if os.Getenv("GHOSTTY_RESOURCES_DIR") != "" || os.Getenv("KITTY_WINDOW_ID") != "" ||
+		strings.Contains(strings.ToLower(os.Getenv("TERM")), "kitty") {
+		return mediaProtocolKitty
+	}
+	return mediaProtocolOff
+}
+
+func ensureTermimgBypass() {
+	termimgBypassOnce.Do(func() {
+		_ = os.Setenv("TERMIMG_BYPASS_DETECTION", mediaProtocolKitty)
+	})
+}
+
+func cleanMediaURL(raw string) string {
+	u := strings.Trim(raw, "`'\"")
+	if i := strings.IndexAny(u, "[]()<>\"'"); i >= 0 {
+		u = u[:i]
+	}
+	u = strings.TrimRight(u, ".,;:!?")
+	if !isHTTPURL(u) {
+		return ""
+	}
+	return u
+}
+
 func extractMediaURLs(bodies ...string) []string {
 	seen := make(map[string]bool)
 	var urls []string
 	add := func(raw string) {
-		u := strings.Trim(raw, "`'\"")
-		u = strings.TrimRight(u, ".,;:")
-		if !isHTTPURL(u) || seen[u] {
+		u := cleanMediaURL(raw)
+		if u == "" || seen[u] {
 			return
 		}
 		seen[u] = true
@@ -76,9 +150,35 @@ func extractMediaURLs(bodies ...string) []string {
 		for _, match := range bareMediaRE.FindAllString(body, -1) {
 			add(match)
 		}
+		for _, match := range attachmentRE.FindAllString(body, -1) {
+			add(match)
+		}
 	}
 	if len(urls) > maxMediaItems {
 		urls = urls[:maxMediaItems]
+	}
+	return urls
+}
+
+// extractMediaCandidates includes plain links without an extension. They are
+// probed by sniffing the response body before rendering so extensionless
+// GitHub video links also get inline previews without treating every
+// documentation link as media.
+func extractMediaCandidates(bodies ...string) []string {
+	seen := make(map[string]bool)
+	var urls []string
+	for _, body := range bodies {
+		for _, raw := range urlRE.FindAllString(body, -1) {
+			u := cleanMediaURL(raw)
+			if u == "" || seen[u] {
+				continue
+			}
+			seen[u] = true
+			urls = append(urls, u)
+			if len(urls) >= maxMediaCandidates {
+				return urls
+			}
+		}
 	}
 	return urls
 }
@@ -89,14 +189,30 @@ func isHTTPURL(raw string) bool {
 }
 
 func mediaKind(raw string) string {
-	u, err := url.Parse(raw)
-	if err == nil {
+	if hasMediaExtension(raw) {
+		u, _ := url.Parse(raw)
 		switch strings.ToLower(path.Ext(u.Path)) {
 		case ".mp4", ".webm", ".mov", ".m4v":
 			return "video"
 		}
+		return "image"
 	}
+	// Extensionless links are confirmed by sniffing the response body. Until
+	// then, treat them as a possible image so known GitHub attachments render.
 	return "image"
+}
+
+func hasMediaExtension(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(path.Ext(u.Path)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".svg",
+		".mp4", ".webm", ".mov", ".m4v":
+		return true
+	}
+	return false
 }
 
 func mediaPreviewWidth(viewportWidth int) int {
@@ -119,7 +235,7 @@ func mergeMediaItems(existing []mediaItem, urls []string, width int) []mediaItem
 	return items
 }
 
-func (m model) mergeMediaForDetail() []mediaItem {
+func (m model) mediaBodies() []string {
 	var bodies []string
 	if m.selectedPR != nil {
 		bodies = append(bodies, m.selectedPR.Body)
@@ -130,17 +246,90 @@ func (m model) mergeMediaForDetail() []mediaItem {
 	for _, c := range m.issueComments {
 		bodies = append(bodies, c.Body)
 	}
-	return mergeMediaItems(m.media, extractMediaURLs(bodies...), mediaPreviewWidth(m.detailViewport.Width))
+	return bodies
 }
 
-func pendingMediaURLs(items []mediaItem) []string {
+func (m model) mergeMediaForDetail() []mediaItem {
+	return mergeMediaItems(m.media, extractMediaURLs(m.mediaBodies()...), mediaPreviewWidth(m.detailViewport.Width))
+}
+
+func (m model) mediaCandidatesToLoad() []string {
+	width := mediaPreviewWidth(m.detailViewport.Width)
+	loaded := make(map[string]bool)
+	for _, item := range m.media {
+		if item.Preview != "" && item.Width == width {
+			loaded[item.URL] = true
+		}
+	}
 	var urls []string
-	for _, item := range items {
-		if item.Loading && item.Preview == "" {
-			urls = append(urls, item.URL)
+	for _, u := range extractMediaCandidates(m.mediaBodies()...) {
+		if !loaded[u] {
+			urls = append(urls, u)
 		}
 	}
 	return urls
+}
+
+func mediaActionLabel(kind string) string {
+	if kind == "video" {
+		return "[ Play video ]"
+	}
+	return "[ Open image ]"
+}
+
+// writeMediaPreviews renders the inline action and preview for media found in
+// a body. It also returns clickable regions so clicking the label or the image
+// itself opens the original URL in the browser.
+func (m model) writeMediaPreviews(b *strings.Builder, body string, width int) []mediaRegion {
+	var regions []mediaRegion
+	for _, item := range m.media {
+		if !strings.Contains(body, item.URL) {
+			continue
+		}
+		line := strings.Count(b.String(), "\n")
+		label := mediaActionLabel(item.Kind)
+		b.WriteString("  " + syncButtonStyle.Render(label) + "\n")
+		regions = append(regions, mediaRegion{
+			line:  line,
+			start: 2,
+			end:   2 + lipgloss.Width(label) - 1,
+			rows:  1,
+			url:   item.URL,
+		})
+
+		if item.Loading && item.Preview == "" {
+			b.WriteString(hintStyle.Render("  Rendering preview…") + "\n")
+			continue
+		}
+		if item.Preview == "" {
+			b.WriteString(hintStyle.Render("  Click to open the media in your browser.") + "\n")
+			continue
+		}
+		lines := strings.Split(item.Preview, "\n")
+		b.WriteString(indentLines(lines, "  ", width))
+		cols := lipgloss.Width(lines[0])
+		regions = append(regions, mediaRegion{
+			line:  line + 1,
+			start: 2,
+			end:   2 + clamp(cols, 1, width) - 1,
+			rows:  len(lines),
+			url:   item.URL,
+		})
+	}
+	return regions
+}
+
+func regionAt(regions []mediaRegion, x, y, rowOffset, colOffset int) string {
+	for _, region := range regions {
+		top := rowOffset + region.line
+		if y < top || y >= top+region.rows {
+			continue
+		}
+		if x >= region.start+colOffset && x <= region.end+colOffset {
+			return region.url
+		}
+	}
+	return ""
 }
 
 func (m model) loadMedia(urls []string) tea.Cmd {
@@ -156,22 +345,40 @@ func (m model) loadMedia(urls []string) tea.Cmd {
 		}
 	}
 	return func() tea.Msg {
-		items := make([]mediaItem, len(urls))
+		results := make([]mediaItem, len(urls))
 		var wg sync.WaitGroup
 		for i, raw := range urls {
 			i, raw := i, raw
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				item := mediaItem{URL: raw, Kind: mediaKind(raw), Width: width, Loading: true}
-				preview, err := renderMediaPreview(raw, width, token)
+				kind, ok := probeMediaURL(raw, token)
+				if !ok {
+					return
+				}
+				preview, detected, err := renderMediaPreview(raw, width, token)
+				if detected != "" {
+					kind = detected
+				}
+				item := mediaItem{URL: raw, Kind: kind, Width: width, Loading: true}
 				item.Preview = preview
 				item.Err = err
+				if preview != "" {
+					item.Rows = strings.Count(preview, "\n") + 1
+				} else {
+					item.Rows = 1
+				}
 				item.Loading = false
-				items[i] = item
+				results[i] = item
 			}()
 		}
 		wg.Wait()
+		items := make([]mediaItem, 0, len(results))
+		for _, item := range results {
+			if item.URL != "" {
+				items = append(items, item)
+			}
+		}
 		return mediaMsg{items: items}
 	}
 }
@@ -183,6 +390,96 @@ func isGitHubMediaURL(raw string) bool {
 	}
 	host := strings.ToLower(u.Hostname())
 	return host == "github.com" || strings.HasSuffix(host, ".githubusercontent.com")
+}
+
+func applyMediaHeaders(req *http.Request, raw, token string) {
+	req.Header.Set("User-Agent", "gh-pr-review-tui")
+	req.Header.Set("Accept", "image/*,video/*,application/octet-stream;q=0.8,*/*;q=0.5")
+	if token != "" && isGitHubMediaURL(raw) {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+}
+
+func probeMediaURL(raw, token string) (string, bool) {
+	if hasMediaExtension(raw) {
+		return mediaKind(raw), true
+	}
+	data, contentType, err := fetchMediaSample(raw, token)
+	if err != nil {
+		return "", false
+	}
+	kind := mediaKindFromContent(data, contentType)
+	return kind, kind != ""
+}
+
+// fetchMediaSample reads just enough of an extensionless URL to tell media
+// from an ordinary link. GitHub attachments often use application/octet-stream
+// and no file extension, so the response bytes matter more than headers.
+func fetchMediaSample(raw, token string) ([]byte, string, error) {
+	if !isHTTPURL(raw) {
+		return nil, "", fmt.Errorf("unsupported media URL")
+	}
+	req, err := http.NewRequest(http.MethodGet, raw, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", mediaProbeBytes-1))
+	applyMediaHeaders(req, raw, token)
+	resp, err := mediaHTTPClient.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+		return nil, "", fmt.Errorf("HTTP %s", resp.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, mediaProbeBytes))
+	return data, strings.ToLower(resp.Header.Get("Content-Type")), err
+}
+
+func mediaKindFromContent(data []byte, contentType string) string {
+	if isImageData(data) || strings.HasPrefix(contentType, "image/") {
+		return "image"
+	}
+	if isVideoData(data) || strings.HasPrefix(contentType, "video/") {
+		return "video"
+	}
+	if _, _, err := image.Decode(bytes.NewReader(data)); err == nil {
+		return "image"
+	}
+	return ""
+}
+
+func isImageData(data []byte) bool {
+	if len(data) < 12 {
+		return false
+	}
+	if bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}) {
+		return true
+	}
+	if data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff {
+		return true
+	}
+	if bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")) {
+		return true
+	}
+	if bytes.HasPrefix(data, []byte("RIFF")) && string(data[8:12]) == "WEBP" {
+		return true
+	}
+	return bytes.HasPrefix(data, []byte("BM"))
+}
+
+func isVideoData(data []byte) bool {
+	if len(data) < 12 {
+		return false
+	}
+	if string(data[4:8]) == "ftyp" { // MP4, MOV, M4V
+		return true
+	}
+	if bytes.HasPrefix(data, []byte{0x1a, 0x45, 0xdf, 0xa3}) { // WebM/Matroska
+		return true
+	}
+	return bytes.HasPrefix(data, []byte("RIFF")) && string(data[8:12]) == "AVI "
 }
 
 func mediaAuthToken() string {
@@ -199,21 +496,37 @@ func mediaAuthToken() string {
 	return strings.TrimSpace(string(out))
 }
 
-func renderMediaPreview(raw string, width int, token string) (string, error) {
+// renderMediaPreview downloads and decodes media, then renders it as a native
+// terminal image. In terminals without graphics support the clickable action
+// label is enough, so no ANSI art is emitted.
+func renderMediaPreview(raw string, width int, token string) (string, string, error) {
 	data, err := downloadMedia(raw, token)
 	if err != nil {
-		return "", err
+		return "", mediaKind(raw), err
 	}
-	var img image.Image
-	if mediaKind(raw) == "video" {
-		img, err = videoPoster(data, raw, width)
-	} else {
-		img, _, err = image.Decode(bytes.NewReader(data))
+	img, kind, err := decodeMediaImage(data, raw, width)
+	if err != nil || img == nil {
+		return "", mediaKind(raw), nil
 	}
+	if nativeMediaProtocol() != mediaProtocolKitty {
+		return "", kind, nil
+	}
+	out, err := renderKittyPreview(img, raw, width)
 	if err != nil {
-		return "", err
+		return "", kind, nil
 	}
-	return renderANSIImage(img, width, maxMediaRows), nil
+	return out, kind, nil
+}
+
+func decodeMediaImage(data []byte, raw string, width int) (image.Image, string, error) {
+	if img, _, err := image.Decode(bytes.NewReader(data)); err == nil {
+		return img, "image", nil
+	}
+	poster, err := videoPoster(data, raw, width)
+	if err != nil {
+		return nil, "video", err
+	}
+	return poster, "video", nil
 }
 
 func downloadMedia(raw, token string) ([]byte, error) {
@@ -221,15 +534,11 @@ func downloadMedia(raw, token string) ([]byte, error) {
 		return nil, fmt.Errorf("unsupported media URL")
 	}
 	u, _ := url.Parse(raw)
-	req, err := http.NewRequest(http.MethodGet, raw, nil)
+	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "gh-pr-review-tui")
-	req.Header.Set("Accept", "image/*,video/*,application/octet-stream;q=0.8,*/*;q=0.5")
-	if token != "" && isGitHubMediaURL(u.String()) {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
+	applyMediaHeaders(req, raw, token)
 	resp, err := mediaHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -291,33 +600,53 @@ func videoPoster(data []byte, raw string, width int) (image.Image, error) {
 	return img, nil
 }
 
-// renderANSIImage uses half-block characters so each rendered row is one
-// terminal cell high and two source pixels tall. Colors are emitted directly,
-// which keeps previews independent of external image utilities.
-func renderANSIImage(img image.Image, width, maxRows int) string {
+// renderKittyPreview uses Kitty graphics virtual placements: the escape
+// sequence transfers the PNG and registers it once, then Unicode placeholders
+// scroll with the rest of the Overview text.
+func renderKittyPreview(img image.Image, raw string, width int) (string, error) {
 	bounds := img.Bounds()
-	if bounds.Empty() || width <= 0 || maxRows <= 0 {
-		return ""
+	if bounds.Empty() || width <= 0 {
+		return "", fmt.Errorf("empty image")
 	}
-	height := int(math.Round(float64(width) * float64(bounds.Dy()) / float64(bounds.Dx()) / 2))
-	height = clamp(height, 1, maxRows) * 2
-	var b strings.Builder
-	for y := 0; y < height; y += 2 {
-		for x := 0; x < width; x++ {
-			sx := bounds.Min.X + x*bounds.Dx()/width
-			topY := bounds.Min.Y + y*bounds.Dy()/height
-			bottomY := bounds.Min.Y + (y+1)*bounds.Dy()/height
-			top := rgb8(img.At(sx, topY))
-			bottom := rgb8(img.At(sx, bottomY))
-			fmt.Fprintf(&b, "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm▀",
-				top[0], top[1], top[2], bottom[0], bottom[1], bottom[2])
-		}
-		b.WriteString("\x1b[0m\n")
+	cols := clamp(width, 12, defaultPreviewCol)
+	rows := previewRows(img, cols)
+	ensureTermimgBypass()
+	out, err := termimg.New(img).
+		Protocol(termimg.Kitty).
+		Size(cols, rows).
+		Scale(termimg.ScaleFit).
+		UseUnicode(true).
+		PNG(true).
+		ImageNum(int(mediaImageID(raw))).
+		Render()
+	if err != nil {
+		return "", err
 	}
-	return strings.TrimRight(b.String(), "\n")
+	out = strings.TrimRight(out, "\n")
+	if !strings.Contains(out, "\x1b_G") || !strings.Contains(out, termimg.PLACEHOLDER_CHAR) {
+		return "", fmt.Errorf("unexpected Kitty render output")
+	}
+	return out, nil
 }
 
-func rgb8(c color.Color) [3]uint8 {
-	r, g, b, _ := c.RGBA()
-	return [3]uint8{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8)}
+// previewRows estimates terminal rows from the image aspect ratio, assuming a
+// cell is roughly twice as tall as it is wide.
+func previewRows(img image.Image, cols int) int {
+	bounds := img.Bounds()
+	if bounds.Empty() || cols <= 0 {
+		return 1
+	}
+	aspect := float64(bounds.Dx()) / float64(bounds.Dy())
+	rows := int(math.Round(float64(cols) * 0.5 / aspect))
+	return clamp(rows, 4, maxMediaRows)
+}
+
+func mediaImageID(raw string) uint32 {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(raw))
+	id := h.Sum32() & 0xFFFFFF
+	if id == 0 {
+		id = 1
+	}
+	return id
 }
