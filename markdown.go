@@ -21,6 +21,8 @@ var (
 	markdownLinkSyntaxRE  = regexp.MustCompile(`\[([^\]]*)\]\(([^\s)]+)(?:\s+(["'][^)]*["']))?\)`)
 	angleLinkSyntaxRE     = regexp.MustCompile(`<(https?://[^>]+)>`)
 	htmlAnchorSyntaxRE    = regexp.MustCompile(`(?i)<a\s+[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([^<]*)</a>`)
+	autoLinkRE            = regexp.MustCompile(`https?://[^\s<>"']+|www\.[^\s<>"')]+`)
+	trailingSpaceRE       = regexp.MustCompile(`[ \t]+((?:\x1b\[[0-9;]*m)*)$`)
 )
 
 func mdString(s string) *string { return &s }
@@ -94,19 +96,19 @@ func markdownRenderer(width int) *glamour.TermRenderer {
 }
 
 // escapeBareURLs prevents GFM's automatic linkification from printing a bare
-// URL twice (once as link text and once as the destination). The rendered text
-// still contains the URL, so decorateLinks/findLinks keep mouse links working.
+// URL twice (once as link text and once as the destination). This applies to
+// http(s) URLs and to scheme-less www links. The rendered text still contains
+// the URL, so decorateLinks/findLinks keep mouse links working.
 func escapeBareURLs(s string) string {
 	var b strings.Builder
 	last := 0
-	for _, loc := range urlRE.FindAllStringIndex(s, -1) {
+	for _, loc := range autoLinkRE.FindAllStringIndex(s, -1) {
 		start, end := loc[0], loc[1]
-		if start >= 2 && s[start-2:start] == "](" {
-			continue
-		}
 		b.WriteString(s[last:start])
 		raw := s[start:end]
-		if i := strings.Index(raw, ":"); i >= 0 {
+		if strings.HasPrefix(raw, "www.") {
+			raw = "www&#46;" + raw[len("www."):]
+		} else if i := strings.Index(raw, ":"); i >= 0 {
 			raw = raw[:i] + "&#58;" + raw[i+1:]
 		}
 		b.WriteString(raw)
@@ -137,7 +139,7 @@ func plainMarkdownLink(label, url, title string) string {
 	if url != "" {
 		parts = append(parts, url)
 	}
-	if title != "" && title != label &&
+	if title != "" && title != label && linkDisplayKey(title) != linkDisplayKey(url) &&
 		!strings.Contains(" "+strings.ToLower(label)+" ", " "+strings.ToLower(title)+" ") {
 		parts = append(parts, title)
 	}
@@ -165,6 +167,18 @@ func neutralizeMarkdownLinks(s string) string {
 		parts := angleLinkSyntaxRE.FindStringSubmatch(match)
 		return parts[1]
 	})
+}
+
+// trimTrailingRenderedSpaces removes the padding Glamour adds to fill each
+// line while keeping ANSI reset sequences intact.
+func trimTrailingRenderedSpaces(line string) string {
+	for {
+		next := trailingSpaceRE.ReplaceAllString(line, "$1")
+		if next == line {
+			return line
+		}
+		line = next
+	}
 }
 
 func isBlankRenderedLine(line string) bool {
@@ -207,12 +221,10 @@ func renderMarkdown(body string, width int) string {
 	}
 	lines := trimBlankRenderedLines(strings.Split(rendered, "\n"))
 	var b strings.Builder
-	for i, line := range lines {
-		if i > 0 {
-			b.WriteString("\n")
-		}
+	for _, line := range lines {
 		b.WriteString("  ")
-		b.WriteString(line)
+		b.WriteString(trimTrailingRenderedSpaces(line))
+		b.WriteString("\n")
 	}
 	return b.String()
 }

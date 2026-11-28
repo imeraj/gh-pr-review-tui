@@ -1390,6 +1390,49 @@ func TestMarkdownSelfLabeledLinkAppearsOnce(t *testing.T) {
 	}
 }
 
+func TestOverviewKeepsBareWWWOnceAndMediaActions(t *testing.T) {
+	r, _ := fakeRunner(t)
+	m := newModel(r, 0)
+	m, _ = step(m, tea.WindowSizeMsg{Width: 120, Height: 30})
+	m.view = viewPR
+	m.tab = tabOverview
+	imageURL := "https://github.com/user-attachments/assets/3d33cd9b-0bd9-46ef-98dd-8273f3502c22"
+	videoURL := "https://github.com/user-attachments/assets/21c95e5c-0e7d-45d9-89eb-868ae881dafc"
+	m.selectedPR = &PR{
+		Number: 2,
+		Title:  "Dedupe channel tests",
+		Body: "web: www.google.com\r\n" +
+			`<img width="678" height="452" alt="image" src="` + imageURL + `" />` + "\r\n\r\n" +
+			videoURL + "\r\n",
+	}
+	m.media = []mediaItem{
+		{URL: imageURL, Kind: "image"},
+		{URL: videoURL, Kind: "video"},
+	}
+
+	plain := ansiEscapeRE.ReplaceAllString(m.overviewContent(), "")
+	if got := strings.Count(plain, "www.google.com"); got != 1 {
+		t.Fatalf("bare www link appears %d times, want once:\n%s", got, plain)
+	}
+	if strings.Contains(plain, "http://www.google.com") {
+		t.Fatalf("bare www link was expanded by GFM autolinking:\n%s", plain)
+	}
+	for _, label := range []string{mediaActionLabel("image"), mediaActionLabel("video")} {
+		if !strings.Contains(plain, label) {
+			t.Fatalf("media action %q was dropped:\n%s", label, plain)
+		}
+	}
+	lines := strings.Split(plain, "\n")
+	for i, line := range lines {
+		if strings.Contains(line, "web: www.google.com") {
+			if i+1 >= len(lines) || strings.TrimSpace(lines[i+1]) != mediaActionLabel("image") {
+				t.Fatalf("media action is not on its own line after the text:\n%s", plain)
+			}
+			break
+		}
+	}
+}
+
 func TestFixedWidthLineTruncatesEveryContentLine(t *testing.T) {
 	out := fixedWidthLine(footerStyle, "short\n"+strings.Repeat("x", 80), 24)
 	lines := strings.Split(out, "\n")
